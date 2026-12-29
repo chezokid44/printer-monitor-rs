@@ -18,6 +18,7 @@ since been built and exercised for real:
 
 - Builds on Linux, and cross-compiles for Windows (`x86_64-pc-windows-gnu`).
 - `cargo test` covers BER, SNMP PDU framing, RFC 3414 key localization, privacy-cipher round trips,
+  SNMPv3 reply verification (forged, unsigned, replayed and reflected replies are rejected),
   supply-table parsing, and creating/re-opening a fresh SQLite database.
 - Run end to end on both SQLite and MySQL 8.0: login, roles, every add/edit/delete/restore page,
   CSV export, live logs, retention and purging.

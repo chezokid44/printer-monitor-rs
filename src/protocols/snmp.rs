@@ -182,7 +182,6 @@ fn encode_getbulk_pdu(request_id: i64, non_repeaters: i64, max_repetitions: i64,
 }
 
 struct ParsedPdu {
-    #[allow(dead_code)]
     request_id: i64,
     error_status: i64,
     error_index: i64,
@@ -497,15 +496,15 @@ fn build_v3_message(
 struct ParsedV3Message {
     #[allow(dead_code)]
     msg_id: i64,
-    #[allow(dead_code)]
     flags: u8,
     engine_id: Vec<u8>,
     boots: i64,
     time_: i64,
     #[allow(dead_code)]
     username: String,
-    #[allow(dead_code)]
     auth_params: Vec<u8>,
+    /// Where `auth_params` starts in the raw message, for re-computing the HMAC.
+    auth_offset: usize,
     priv_params: Vec<u8>,
     encrypted: bool,
     scoped_pdu_data: Vec<u8>,
@@ -545,10 +544,23 @@ fn parse_v3_message(data: &[u8]) -> Result<ParsedV3Message, SnmpError> {
         time_: ber::decode_integer(usm_items[2].1),
         username: String::from_utf8_lossy(usm_items[3].1).to_string(),
         auth_params: usm_items[4].1.to_vec(),
+        // Every slice here borrows from `data`, so this is a plain offset.
+        auth_offset: usm_items[4].1.as_ptr() as usize - data.as_ptr() as usize,
         priv_params: usm_items[5].1.to_vec(),
         encrypted,
         scoped_pdu_data: scoped_value.to_vec(),
     })
+}
+
+/// RFC 3414 section 3.2(6): recompute the HMAC over the message with its
+/// authentication parameters zeroed, and compare in constant time.
+fn reply_is_authentic(raw: &[u8], parsed: &ParsedV3Message, auth_protocol: AuthProtocol, auth_key: &[u8]) -> bool {
+    let mut message = raw.to_vec();
+    message[parsed.auth_offset..parsed.auth_offset + parsed.auth_params.len()].fill(0);
+    let expected = hmac_truncated(auth_protocol, auth_key, &message);
+    !expected.is_empty()
+        && expected.len() == parsed.auth_params.len()
+        && expected.iter().zip(&parsed.auth_params).fold(0, |diff, (a, b)| diff | (a ^ b)) == 0
 }
 
 const REPORT_OID_NAMES: &[(&str, &str)] = &[
@@ -864,14 +876,21 @@ impl SnmpClient {
             );
             let mut message = built.message;
 
+            let mut auth_key = Vec::new();
             if use_auth {
-                let auth_key = derive_localized_key(&creds.auth_password, &engine_id, creds.auth_protocol)?;
+                auth_key = derive_localized_key(&creds.auth_password, &engine_id, creds.auth_protocol)?;
                 let digest = hmac_truncated(creds.auth_protocol, &auth_key, &message);
                 message[built.auth_offset..built.auth_offset + digest.len()].copy_from_slice(&digest);
             }
 
             let response = self.send_and_receive(&message, msg_id).await?;
             let parsed = parse_v3_message(&response)?;
+
+            // Verify before decrypting or trusting anything in the reply.
+            let signed = parsed.flags & 0x01 != 0;
+            if use_auth && signed && !reply_is_authentic(&response, &parsed, creds.auth_protocol, &auth_key) {
+                return Err(SnmpError::Security("reply has an invalid signature (forged or corrupted)".into()));
+            }
 
             let scoped_content: Vec<u8> = if parsed.encrypted {
                 let plaintext = self.decrypt_scoped_pdu(&parsed)?;
@@ -886,7 +905,10 @@ impl SnmpClient {
             }
             let (pdu_tag_resp, pdu_value) = inner_items[2];
 
-            if pdu_tag_resp == ber::PDU_REPORT && !retried {
+            // Agents can't sign some error Reports (unknown user, wrong
+            // password), so an unsigned one is only good for its error text:
+            // it falls through to the error below and never resyncs the clock.
+            if pdu_tag_resp == ber::PDU_REPORT && !retried && (signed || !use_auth) {
                 self.boots = parsed.boots;
                 self.time_ = parsed.time_;
                 if self.engine_id.is_none() {
@@ -903,7 +925,7 @@ impl SnmpClient {
                     .map(|(oid, _)| {
                         REPORT_OID_NAMES
                             .iter()
-                            .find(|(o, _)| o == oid)
+                            .find(|(o, _)| oid.strip_suffix(".0") == Some(*o)) // reported as an instance
                             .map(|(_, name)| name.to_string())
                             .unwrap_or_else(|| oid.clone())
                     })
@@ -911,10 +933,23 @@ impl SnmpClient {
                 return Err(SnmpError::Security(format!("agent returned Report PDU (not resolved by resync): {reason}")));
             }
 
+            // The reply must be as well protected as the request was.
+            if use_auth && !signed {
+                return Err(SnmpError::Security("reply to an authenticated request was not signed".into()));
+            }
+            if use_priv && !parsed.encrypted {
+                return Err(SnmpError::Security("reply to an encrypted request was not encrypted".into()));
+            }
+            // A validly signed message can still be our own request bounced
+            // back, or an old reply replayed under a reused msgID.
+            let final_pdu = parse_pdu(pdu_value)?;
+            if pdu_tag_resp != ber::PDU_GET_RESPONSE || final_pdu.request_id != request_id {
+                return Err(SnmpError::Security("reply does not answer this request (possible replay)".into()));
+            }
+
             self.boots = parsed.boots;
             self.time_ = parsed.time_;
 
-            let final_pdu = parse_pdu(pdu_value)?;
             if final_pdu.error_status != 0 {
                 return Err(SnmpError::Response {
                     status: final_pdu.error_status,
@@ -1097,5 +1132,113 @@ mod tests {
         let v3 = build_v3_message(4242, 4, b"engine", 1, 1, "user", 0, b"", &seq(&[]));
         assert_eq!(reply_id(&v3.message), Some(4242));
         assert_eq!(reply_id(b"junk"), None);
+    }
+
+    #[derive(Clone, Copy)]
+    enum V3Reply {
+        Genuine,
+        AlteredValue,
+        Unsigned,
+        Reflected,
+        Replayed,
+        UnsignedReport,
+        Unencrypted,
+        /// A signed "clock out of step" Report first, then a real answer.
+        ResyncFirst,
+    }
+
+    /// An SHA-1 v3 agent that answers discovery honestly and then replies to
+    /// the real request in the given way.
+    async fn v3_get(behaviour: V3Reply, priv_protocol: PrivProtocol) -> Result<HashMap<String, SnmpValue>, SnmpError> {
+        const OID: &str = "1.3.6.1.2.1.1.5.0";
+        let engine: &[u8] = b"test-engine";
+        let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let port = socket.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let mut buf = vec![0u8; 4096];
+            let mut resynced = false;
+            loop {
+                let (n, peer) = socket.recv_from(&mut buf).await.unwrap();
+                let request = parse_v3_message(&buf[..n]).unwrap();
+                let scoped = |tag: u8, request_id: i64, value: &[u8]| {
+                    let varbind = seq(&[ber::encode_oid(OID).unwrap(), ber::encode_octet_string(value)]);
+                    let body = [ber::encode_integer(request_id), ber::encode_integer(0), ber::encode_integer(0), seq(&[varbind])].concat();
+                    seq(&[ber::encode_octet_string(engine), ber::encode_octet_string(b""), ber::encode_tlv(tag, &body)])
+                };
+                let build = |signed: bool, scoped: &[u8]| {
+                    let (flags, len) = if signed { (1, 12) } else { (0, 0) };
+                    let mut built = build_v3_message(request.msg_id, flags, engine, 7, 100, "user", len, b"", scoped);
+                    if signed {
+                        let key = derive_localized_key("authpass123", engine, AuthProtocol::Sha1).unwrap();
+                        let mac = hmac_truncated(AuthProtocol::Sha1, &key, &built.message);
+                        built.message[built.auth_offset..built.auth_offset + 12].copy_from_slice(&mac);
+                    }
+                    built.message
+                };
+                if request.engine_id.is_empty() {
+                    socket.send_to(&build(false, &scoped(ber::PDU_REPORT, 0, b"")), peer).await.unwrap();
+                    continue;
+                }
+                let request_id = if request.encrypted {
+                    0
+                } else {
+                    let items = ber::iter_sequence(&request.scoped_pdu_data).unwrap();
+                    parse_pdu(items[2].1).unwrap().request_id
+                };
+                let genuine = build(true, &scoped(ber::PDU_GET_RESPONSE, request_id, b"real"));
+                let reply = match behaviour {
+                    V3Reply::ResyncFirst if !resynced => {
+                        resynced = true;
+                        build(true, &scoped(ber::PDU_REPORT, 0, b""))
+                    }
+                    V3Reply::Genuine | V3Reply::Unencrypted | V3Reply::ResyncFirst => genuine,
+                    V3Reply::AlteredValue => {
+                        let at = genuine.windows(4).position(|w| w == b"real").unwrap();
+                        let mut altered = genuine;
+                        altered[at..at + 4].copy_from_slice(b"fake");
+                        altered
+                    }
+                    V3Reply::Unsigned => build(false, &scoped(ber::PDU_GET_RESPONSE, request_id, b"fake")),
+                    V3Reply::Reflected => buf[..n].to_vec(),
+                    V3Reply::Replayed => build(true, &scoped(ber::PDU_GET_RESPONSE, request_id ^ 1, b"old")),
+                    V3Reply::UnsignedReport => build(false, &scoped(ber::PDU_REPORT, 0, b"")),
+                };
+                socket.send_to(&reply, peer).await.unwrap();
+            }
+        });
+        let credentials = SnmpCredentials {
+            version: SnmpVersion::V3,
+            username: "user".into(),
+            auth_protocol: AuthProtocol::Sha1,
+            auth_password: "authpass123".into(),
+            priv_protocol,
+            priv_password: "privpass123".into(),
+            ..Default::default()
+        };
+        let mut client = SnmpClient::connect("127.0.0.1", port, credentials, Duration::from_secs(2), 0).await.unwrap();
+        client.get(&[OID]).await
+    }
+
+    #[tokio::test]
+    async fn v3_accepts_a_properly_signed_reply() {
+        for behaviour in [V3Reply::Genuine, V3Reply::ResyncFirst] {
+            let got = v3_get(behaviour, PrivProtocol::None).await.unwrap();
+            assert_eq!(got.values().next().unwrap().as_bytes(), Some(&b"real"[..]));
+        }
+    }
+
+    #[tokio::test]
+    async fn v3_rejects_replies_that_are_not_trustworthy() {
+        for (behaviour, privacy, expected) in [
+            (V3Reply::AlteredValue, PrivProtocol::None, "invalid signature"),
+            (V3Reply::Unsigned, PrivProtocol::None, "not signed"),
+            (V3Reply::Reflected, PrivProtocol::None, "does not answer this request"),
+            (V3Reply::Replayed, PrivProtocol::None, "does not answer this request"),
+            (V3Reply::UnsignedReport, PrivProtocol::None, "Report PDU"),
+            (V3Reply::Unencrypted, PrivProtocol::Aes128, "not encrypted"),
+        ] {
+            let error = v3_get(behaviour, privacy).await.unwrap_err().to_string();
+            assert!(error.contains(expected), "expected {expected:?}, got {error:?}");
+        }
     }
 }
