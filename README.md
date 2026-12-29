@@ -16,7 +16,8 @@ itself pre-built.
 The project was originally written without access to crates.io and had never been compiled. It has
 since been built and exercised for real:
 
-- Builds on Linux, and cross-compiles for Windows (`x86_64-pc-windows-gnu`).
+- Builds on Linux, and cross-compiles for Windows (`x86_64-pc-windows-gnu`). The Windows service has been
+  installed, started, used and stopped under Wine.
 - `cargo test` covers BER, SNMP PDU framing, RFC 3414 key localization, privacy-cipher round trips,
   SNMPv3 reply verification (forged, unsigned, replayed and reflected replies are rejected),
   supply-table parsing, and creating/re-opening a fresh SQLite database.
@@ -25,7 +26,7 @@ since been built and exercised for real:
 - SNMP polled against net-snmp's `snmpd`: v1, v2c, and v3 noAuthNoPriv, authNoPriv (SHA-1) and authPriv
   (MD5+DES, and SHA-1/224/256/384/512 + AES-128).
 
-**Not verified yet:** running as a Windows service (compiled only), IPP against anything but a
+**Not verified yet:** the Windows installer script or service on real Windows, IPP against anything but a
 minimal fake server, IPP over TLS, and any physical printer.
 
 ## What's hand-rolled vs. what isn't
@@ -121,7 +122,7 @@ admin account with that username already exists, nothing is regenerated and the 
    .\install-windows.ps1
    ```
    This copies everything into `%ProgramFiles%\PrinterMonitor`, generates `.env`, registers and
-   starts the **PrinterMonitor** Windows service (auto-start, `LocalSystem`), creates a first
+   starts the **PrinterMonitor** Windows service (auto-start, `LocalSystem`), schedules a poll every 5 minutes (**PrinterMonitorPoll** task), creates a first
    Manager account, and ends by printing the setup code -- the encryption/session keys and the
    first login -- to the console (also saved to `setup-code.txt` in the install directory).
    Re-running the script later (e.g. to upgrade the exe) reuses the existing `.env` and database and

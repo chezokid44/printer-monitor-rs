@@ -9,7 +9,8 @@
     install, registers the "PrinterMonitor" Windows service (via the app's
     own `service install`, which talks to the Service Control Manager
     directly -- see src/winservice.rs), creates a first Manager account if
-    none exists yet, starts the service, and -- because the generated
+    none exists yet, starts the service, schedules a poll every 5 minutes
+    (the "PrinterMonitorPoll" scheduled task), and -- because the generated
     secrets and the first admin password cannot be recovered once this
     window closes -- prints them at the end so you can copy them somewhere
     safe (also saved to <install dir>\setup-code.txt).
@@ -38,20 +39,30 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+$PollTaskName = "PrinterMonitorPoll"
+
+function New-RandomBytes {
+    param([int]$Count)
+    $buf = New-Object byte[] $Count
+    # Not the static Fill(): Windows PowerShell 5.1's .NET Framework lacks it.
+    $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+    $rng.GetBytes($buf)
+    $rng.Dispose()
+    return ,$buf
+}
 
 function New-RandomBase64Key {
     param([int]$Bytes = 32)
-    $buf = New-Object byte[] $Bytes
-    [System.Security.Cryptography.RandomNumberGenerator]::Fill($buf)
-    return [Convert]::ToBase64String($buf)
+    return [Convert]::ToBase64String((New-RandomBytes -Count $Bytes))
 }
 
 function New-RandomPassword {
     param([int]$Length = 20)
-    $chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789!@#%^&*'
+    $random = New-RandomBytes -Count $Length
+    $chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789'
     $sb = New-Object System.Text.StringBuilder
     for ($i = 0; $i -lt $Length; $i++) {
-        [void]$sb.Append($chars[(Get-Random -Maximum $chars.Length)])
+        [void]$sb.Append($chars[$random[$i] % $chars.Length])
     }
     return $sb.ToString()
 }
@@ -65,12 +76,17 @@ if (-not (Test-Path $exeSource)) {
 Write-Host "Installing Printer Monitor to $InstallDir ..."
 
 New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
+# This folder holds the encryption key, database and first password, and
+# Program Files is readable by every user: limit it to SYSTEM + Administrators.
+& icacls.exe $InstallDir /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "Could not restrict access to $InstallDir (icacls exit code $LASTEXITCODE)." }
 New-Item -ItemType Directory -Force -Path "$InstallDir\migrations\sqlite" | Out-Null
 New-Item -ItemType Directory -Force -Path "$InstallDir\migrations\mysql" | Out-Null
 New-Item -ItemType Directory -Force -Path "$InstallDir\templates" | Out-Null
 
 # Stop and unregister an existing service first, so the .exe isn't locked
 # while we overwrite it (an upgrade, not just a fresh install).
+Get-ScheduledTask -TaskName $PollTaskName -ErrorAction SilentlyContinue | Stop-ScheduledTask
 $existingService = Get-Service -Name "PrinterMonitor" -ErrorAction SilentlyContinue
 if ($existingService) {
     Write-Host "Existing service found -- stopping it to update..." -ForegroundColor Yellow
@@ -96,7 +112,7 @@ if (Test-Path $envPath) {
     $sessionSecret = New-RandomBase64Key -Bytes 32
     $dbPathForUrl = ($InstallDir -replace '\\', '/') + "/printer_monitor.db"
     @"
-DATABASE_URL=sqlite://$dbPathForUrl
+DATABASE_URL=sqlite:$dbPathForUrl
 CREDENTIAL_ENCRYPTION_KEY=$encryptionKey
 SESSION_SECRET=$sessionSecret
 BIND_ADDR=$BindAddr
@@ -126,6 +142,15 @@ try {
     }
 
     Start-Service -Name "PrinterMonitor"
+
+    # The service only serves the dashboard; this is what collects the data
+    # (the Linux package uses a systemd timer for the same job).
+    Register-ScheduledTask -TaskName $PollTaskName -Force `
+        -Description "Polls printers for Printer Monitor every 5 minutes." `
+        -Action (New-ScheduledTaskAction -Execute "$InstallDir\printer_monitor.exe" -Argument "poll" -WorkingDirectory $InstallDir) `
+        -Trigger (New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 5)) `
+        -Settings (New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries) `
+        -Principal (New-ScheduledTaskPrincipal -UserId "SYSTEM" -LogonType ServiceAccount) | Out-Null
 }
 finally {
     Pop-Location

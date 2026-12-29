@@ -5,6 +5,8 @@
 #   cargo build --release
 #   ./packaging/linux/build-deb.sh [version]
 #
+# Set BIN=path to package a binary from somewhere else.
+#
 # Needs dpkg-deb (part of dpkg -- already on every Debian/Ubuntu system).
 set -euo pipefail
 
@@ -15,7 +17,7 @@ PKG_NAME="printer-monitor"
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT_DIR"
 
-BIN="target/release/printer_monitor"
+BIN="${BIN:-target/release/printer_monitor}"
 if [[ ! -x "$BIN" ]]; then
     echo "error: $BIN not found -- run 'cargo build --release' first" >&2
     exit 1
@@ -48,9 +50,10 @@ Section: net
 Priority: optional
 Architecture: $ARCH
 Maintainer: Printer Monitor packager <noreply@example.com>
-Depends: libc6, adduser, systemd
+Depends: adduser, systemd
+Recommends: iputils-ping
 Description: Printer fleet monitor over SNMP and IPP
- Polls a fleet of network printers over hand-rolled SNMPv2c/v3 and IPP
+ Polls a fleet of network printers over hand-rolled SNMPv1/v2c/v3 and IPP
  clients, stores results in SQLite or MySQL, and serves a login-gated web
  dashboard with per-printer reports and CSV export. Installs as a systemd
  service (printer-monitor.service) plus a polling timer

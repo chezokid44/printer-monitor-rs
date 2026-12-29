@@ -16,6 +16,8 @@ param(
 
 $ErrorActionPreference = "Stop"
 
+Unregister-ScheduledTask -TaskName "PrinterMonitorPoll" -Confirm:$false -ErrorAction SilentlyContinue
+
 $service = Get-Service -Name "PrinterMonitor" -ErrorAction SilentlyContinue
 if ($service) {
     Write-Host "Stopping service..."

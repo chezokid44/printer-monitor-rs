@@ -6,7 +6,7 @@
 //! SNMP/IPP wrapper -- see README's hand-rolled-vs-not table, same
 //! reasoning as the rest of this project).
 //!
-//! Note: this compiles, but has never been run on Windows.
+//! Note: this works under Wine, but has not been run on real Windows.
 //!
 //! Three pieces:
 //!   - [`install`]/[`uninstall`]: talk to the Service Control Manager

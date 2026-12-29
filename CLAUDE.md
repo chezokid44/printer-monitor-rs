@@ -30,7 +30,7 @@ crate for AES/DES/SHA, never an SNMP- or IPP-specific library).
 ## Current state
 
 Builds and runs on Linux with SQLite and MySQL 8.0; see README.md's "Verification status" for what
-has and hasn't been exercised. The Windows service code compiles but has never been run on Windows.
+has and hasn't been exercised. The Windows service works under Wine but has not been run on real Windows.
 
 Constraints learned from running it:
 
