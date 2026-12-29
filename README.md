@@ -1,7 +1,7 @@
 # Printer Monitor (Rust)
 
 A from-scratch Rust rewrite of the Django `printer_monitor` project: a printer fleet monitor that
-polls devices over **hand-rolled SNMP (v2c/v3) and IPP clients**, stores results in SQLite (dev) or
+polls devices over **hand-rolled SNMP (v1/v2c/v3) and IPP clients**, stores results in SQLite (dev) or
 MySQL (production) through one binary, and serves a login-gated web dashboard with per-printer
 reports, CSV export, and manager-only pages to add printers, SNMP credential profiles, and users.
 
@@ -21,7 +21,7 @@ since been built and exercised for real:
   supply-table parsing, and creating/re-opening a fresh SQLite database.
 - Run end to end on both SQLite and MySQL 8.0: login, roles, every add/edit/delete/restore page,
   CSV export, live logs, retention and purging.
-- SNMP polled against net-snmp's `snmpd`: v2c, and v3 noAuthNoPriv, authNoPriv (SHA-1) and authPriv
+- SNMP polled against net-snmp's `snmpd`: v1, v2c, and v3 noAuthNoPriv, authNoPriv (SHA-1) and authPriv
   (MD5+DES, and SHA-1/224/256/384/512 + AES-128).
 
 **Not verified yet:** running as a Windows service (compiled only), IPP against anything but a
@@ -34,7 +34,7 @@ Same split as the Django version, carried over deliberately for consistency:
 | Hand-rolled (the actual point of the exercise) | Not hand-rolled (general-purpose, not a protocol wrapper) |
 |---|---|
 | BER/ASN.1 encoding (`protocols/ber.rs`) | MD5/SHA-1/SHA-2 (`md-5`, `sha1`, `sha2`) |
-| SNMPv2c GET/GETNEXT/GETBULK PDUs | HMAC (`hmac`) |
+| SNMPv1/v2c GET/GETNEXT/GETBULK PDUs | HMAC (`hmac`) |
 | SNMPv3 USM: engine discovery, auth, key localization (RFC 3414/7860) | AES/DES block ciphers (`aes`, `des`) -- the CBC/CFB *mode* construction around them is hand-rolled |
 | IPP binary attribute encoding + Get-Printer-Attributes | AES-256-GCM for credentials at rest (`aes-gcm`) |
 | The web-panel-then-ping connectivity check | Argon2 for password hashing (`argon2`) |
@@ -61,7 +61,7 @@ src/
   protocols/
     ber.rs                 BER/ASN.1 primitives
     oids.rs                 Well-known SNMP OIDs + lookup tables
-    snmp.rs                 SNMPv2c/v3 client
+    snmp.rs                 SNMPv1/v2c/v3 client
     ipp.rs                  IPP client
     connectivity.rs         Web-panel + ping connectivity check
 migrations/

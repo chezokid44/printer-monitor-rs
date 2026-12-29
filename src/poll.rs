@@ -204,6 +204,7 @@ struct SnmpPollOutcome {
 async fn poll_snmp(printer: &Printer, profile: &SnmpCredentialProfile, cfg: &PollingConfig) -> Result<SnmpPollOutcome, SnmpError> {
     let creds = SnmpCredentials {
         version: match profile.version {
+            SnmpVersionChoice::V1 => SnmpVersion::V1,
             SnmpVersionChoice::V2c => SnmpVersion::V2c,
             SnmpVersionChoice::V3 => SnmpVersion::V3,
         },

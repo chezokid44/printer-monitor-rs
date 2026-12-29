@@ -22,12 +22,13 @@ managed from these two "Add" pages instead. Secrets are encrypted at rest the sa
   <p>
     <label for="id_version">Version</label>
     <select id="id_version" name="version">
+      <option value="v1" {% if version == "v1" %}selected{% endif %}>SNMPv1</option>
       <option value="v2c" {% if version == "v2c" %}selected{% endif %}>SNMPv2c</option>
       <option value="v3" {% if version == "v3" %}selected{% endif %}>SNMPv3</option>
     </select>
   </p>
   <p>
-    <label for="id_community">Community string (SNMPv2c)</label>
+    <label for="id_community">Community string (SNMPv1/v2c)</label>
     <input type="text" id="id_community" name="community" value="{{ community }}">
   </p>
   <p>

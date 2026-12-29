@@ -1,4 +1,4 @@
-//! A hand-written SNMPv2c / SNMPv3 client: no `snmp`/`csnmp`/similar wrapper
+//! A hand-written SNMPv1 / SNMPv2c / SNMPv3 client: no `snmp`/`csnmp`/similar wrapper
 //! crate. Mirrors `monitor/protocols/snmp.py` from the Django version of
 //! this project closely -- that implementation's SNMPv3 key-localization
 //! math was verified against the RFC 3414 Appendix A.3 test vectors and its
@@ -6,12 +6,12 @@
 //! structure line-for-line wherever possible to minimize the risk of
 //! translation bugs.
 //!
-//! Supports: SNMPv2c GET/GETNEXT/GETBULK (community string); SNMPv3
+//! Supports: SNMPv1 GET/GETNEXT and SNMPv2c GET/GETBULK (community string); SNMPv3
 //! GET/GETNEXT/GETBULK with USM (RFC 3414): auth = MD5/SHA1/SHA224/256/
 //! 384/512 (RFC 7860), priv = DES-CBC or AES-128-CFB (RFC 3826), with
 //! automatic engine discovery and time-window resync.
 //!
-//! Not supported: SNMPv1, SNMP SET, AES-192/256 privacy (their USM key
+//! Not supported: SNMP SET, AES-192/256 privacy (their USM key
 //! derivation was never standardised in an RFC -- see snmp.py's original
 //! comment on this, carried over below).
 //!
@@ -50,6 +50,8 @@ pub enum SnmpError {
     #[error("malformed SNMP message: {0}")]
     Malformed(String),
 }
+
+const ERROR_NO_SUCH_NAME: i64 = 2;
 
 fn error_status_message(status: i64) -> &'static str {
     match status {
@@ -205,7 +207,7 @@ fn parse_pdu(pdu_value: &[u8]) -> Result<ParsedPdu, SnmpError> {
 // ---------------------------------------------------------------------
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SnmpVersion { V2c, V3 }
+pub enum SnmpVersion { V1, V2c, V3 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AuthProtocol { None, Md5, Sha1, Sha224, Sha256, Sha384, Sha512 }
@@ -611,7 +613,17 @@ impl SnmpClient {
         let mut current = oid_prefix.to_string();
         let mut seen = 0usize;
         while seen < max_rows {
-            let row = self.request(ber::PDU_GET_BULK_REQUEST, &[current.as_str()], 0, max_repetitions).await?;
+            let row = if self.credentials.version == SnmpVersion::V1 {
+                // SNMPv1 has no GETBULK, so step one row at a time. Running
+                // off the end of the MIB is a noSuchName error there rather
+                // than an endOfMibView value.
+                match self.request(ber::PDU_GET_NEXT_REQUEST, &[current.as_str()], 0, 0).await {
+                    Err(SnmpError::Response { status: ERROR_NO_SUCH_NAME, .. }) => break,
+                    other => other?,
+                }
+            } else {
+                self.request(ber::PDU_GET_BULK_REQUEST, &[current.as_str()], 0, max_repetitions).await?
+            };
             if row.is_empty() {
                 break;
             }
@@ -640,13 +652,20 @@ impl SnmpClient {
         Ok(results)
     }
 
-    async fn send_and_receive(&mut self, message: &[u8]) -> Result<Vec<u8>, SnmpError> {
+    /// Sends `message` and waits for the reply carrying the same `id` (the
+    /// request-id for v1/v2c, the msgID for v3). Anything else is discarded:
+    /// a slow device's answer to an earlier, already-retried request would
+    /// otherwise be taken as the answer to this one.
+    async fn send_and_receive(&mut self, message: &[u8], id: i64) -> Result<Vec<u8>, SnmpError> {
         let mut buf = vec![0u8; 65535];
         for _attempt in 0..=self.retries {
             self.socket.send(message).await?;
-            match tokio::time::timeout(self.timeout, self.socket.recv(&mut buf)).await {
-                Ok(Ok(n)) => return Ok(buf[..n].to_vec()),
-                _ => continue,
+            let deadline = tokio::time::Instant::now() + self.timeout;
+            while let Ok(Ok(n)) = tokio::time::timeout_at(deadline, self.socket.recv(&mut buf)).await {
+                if reply_id(&buf[..n]) == Some(id) {
+                    return Ok(buf[..n].to_vec());
+                }
+                tracing::debug!("ignoring stale or unrecognisable SNMP reply from {}", self.addr);
             }
         }
         Err(SnmpError::Timeout(self.addr, self.retries + 1))
@@ -654,12 +673,14 @@ impl SnmpClient {
 
     async fn request(&mut self, pdu_tag: u8, oids: &[&str], non_repeaters: i64, max_repetitions: i64) -> Result<Vec<(String, SnmpValue)>, SnmpError> {
         match self.credentials.version {
-            SnmpVersion::V2c => self.request_v2c(pdu_tag, oids, non_repeaters, max_repetitions).await,
+            SnmpVersion::V1 | SnmpVersion::V2c => self.request_community(pdu_tag, oids, non_repeaters, max_repetitions).await,
             SnmpVersion::V3 => self.request_v3(pdu_tag, oids, non_repeaters, max_repetitions, false).await,
         }
     }
 
-    async fn request_v2c(&mut self, pdu_tag: u8, oids: &[&str], non_repeaters: i64, max_repetitions: i64) -> Result<Vec<(String, SnmpValue)>, SnmpError> {
+    /// SNMPv1 and v2c share one message format, differing only in the version
+    /// number (and in v1 having no GETBULK -- see `walk`).
+    async fn request_community(&mut self, pdu_tag: u8, oids: &[&str], non_repeaters: i64, max_repetitions: i64) -> Result<Vec<(String, SnmpValue)>, SnmpError> {
         let request_id = random_request_id();
         let pdu = if pdu_tag == ber::PDU_GET_BULK_REQUEST {
             encode_getbulk_pdu(request_id, non_repeaters, max_repetitions, oids)?
@@ -667,22 +688,22 @@ impl SnmpClient {
             encode_pdu(pdu_tag, request_id, oids, 0, 0)?
         };
         let message = seq(&[
-            ber::encode_integer(1), // SNMPv2c
+            ber::encode_integer(if self.credentials.version == SnmpVersion::V1 { 0 } else { 1 }),
             ber::encode_octet_string(self.credentials.community.as_bytes()),
             pdu,
         ]);
-        let response = self.send_and_receive(&message).await?;
-        self.parse_v2c_response(&response)
+        let response = self.send_and_receive(&message, request_id).await?;
+        self.parse_community_response(&response)
     }
 
-    fn parse_v2c_response(&self, data: &[u8]) -> Result<Vec<(String, SnmpValue)>, SnmpError> {
+    fn parse_community_response(&self, data: &[u8]) -> Result<Vec<(String, SnmpValue)>, SnmpError> {
         let (tag, outer, _) = ber::decode_tlv(data, 0)?;
         if tag != ber::TAG_SEQUENCE {
             return Err(SnmpError::Malformed("not an SNMP message".into()));
         }
         let items = ber::iter_sequence(outer)?;
         if items.len() != 3 {
-            return Err(SnmpError::Malformed("malformed SNMPv2c message".into()));
+            return Err(SnmpError::Malformed("malformed SNMPv1/v2c message".into()));
         }
         let (_pdu_tag, pdu_value) = items[2];
         let parsed = parse_pdu(pdu_value)?;
@@ -702,7 +723,7 @@ impl SnmpClient {
         let pdu = encode_pdu(ber::PDU_GET_REQUEST, request_id, &["1.3.6.1.2.1.1.1.0"], 0, 0)?;
         let scoped_pdu = seq(&[ber::encode_octet_string(b""), ber::encode_octet_string(b""), pdu]);
         let built = build_v3_message(msg_id, 0x04, b"", 0, 0, "", 0, b"", &scoped_pdu);
-        let response = self.send_and_receive(&built.message).await?;
+        let response = self.send_and_receive(&built.message, msg_id).await?;
         let parsed = parse_v3_message(&response)?;
         if parsed.engine_id.is_empty() {
             return Err(SnmpError::Security(format!("engine discovery failed for {} (empty engine ID returned)", self.addr)));
@@ -849,7 +870,7 @@ impl SnmpClient {
                 message[built.auth_offset..built.auth_offset + digest.len()].copy_from_slice(&digest);
             }
 
-            let response = self.send_and_receive(&message).await?;
+            let response = self.send_and_receive(&message, msg_id).await?;
             let parsed = parse_v3_message(&response)?;
 
             let scoped_content: Vec<u8> = if parsed.encrypted {
@@ -939,6 +960,17 @@ impl SnmpClient {
     }
 }
 
+/// The id a reply echoes back: msgID for v3, the PDU's request-id otherwise.
+/// `None` if the datagram isn't recognisable as an SNMP message.
+fn reply_id(data: &[u8]) -> Option<i64> {
+    let (_, outer, _) = ber::decode_tlv(data, 0).ok()?;
+    let items = ber::iter_sequence(outer).ok()?;
+    let version = ber::decode_integer(items.first()?.1);
+    let id_holder = items.get(if version == 3 { 1 } else { 2 })?.1;
+    let fields = ber::iter_sequence(id_holder).ok()?;
+    Some(ber::decode_integer(fields.first()?.1))
+}
+
 fn hex_decode(s: &str) -> Vec<u8> {
     let clean: String = s.chars().filter(|c| !c.is_whitespace()).collect();
     (0..clean.len())
@@ -989,5 +1021,81 @@ mod tests {
         let short = seq(&[ber::encode_integer(3), seq(&[]), ber::encode_octet_string(&seq(&[])), seq(&[])]);
         assert!(parse_v3_message(&short).is_err());
         assert!(parse_v3_message(&[0x30, 0x88, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]).is_err());
+    }
+
+    /// A scripted v1/v2c agent. For GETNEXT it serves `prefix.1`..`prefix.3`
+    /// and then a v1 end-of-MIB error; for GET it echoes the OID as the
+    /// value. Every reply is sent twice, so the second copy arrives late, in
+    /// front of the answer to the next request.
+    async fn spawn_duplicating_agent(prefix: &'static str) -> u16 {
+        let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let port = socket.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let mut buf = vec![0u8; 2048];
+            loop {
+                let (n, peer) = socket.recv_from(&mut buf).await.unwrap();
+                let (_, outer, _) = ber::decode_tlv(&buf[..n], 0).unwrap();
+                let items = ber::iter_sequence(outer).unwrap();
+                let version = ber::decode_integer(items[0].1);
+                let (pdu_tag, pdu) = items[2];
+                let request = parse_pdu(pdu).unwrap();
+                let oid = request.varbinds[0].0.clone();
+                let (oid, status) = if pdu_tag == ber::PDU_GET_NEXT_REQUEST {
+                    assert_eq!(version, 0);
+                    let last = oid.strip_prefix(&format!("{prefix}.")).map_or(0, |s| s.parse::<i64>().unwrap());
+                    if last < 3 { (format!("{prefix}.{}", last + 1), 0) } else { (oid, ERROR_NO_SUCH_NAME) }
+                } else {
+                    assert_eq!(pdu_tag, ber::PDU_GET_REQUEST);
+                    (oid, 0)
+                };
+                let varbind = seq(&[ber::encode_oid(&oid).unwrap(), ber::encode_octet_string(oid.as_bytes())]);
+                let body = [
+                    ber::encode_integer(request.request_id),
+                    ber::encode_integer(status),
+                    ber::encode_integer(status.min(1)),
+                    seq(&[varbind]),
+                ]
+                .concat();
+                let reply = seq(&[
+                    ber::encode_integer(version),
+                    ber::encode_octet_string(items[1].1),
+                    ber::encode_tlv(ber::PDU_GET_RESPONSE, &body),
+                ]);
+                for _ in 0..2 {
+                    socket.send_to(&reply, peer).await.unwrap();
+                }
+            }
+        });
+        port
+    }
+
+    async fn test_client(port: u16, version: SnmpVersion) -> SnmpClient {
+        let credentials = SnmpCredentials { version, ..Default::default() };
+        SnmpClient::connect("127.0.0.1", port, credentials, Duration::from_secs(2), 0).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn late_replies_are_not_taken_as_the_next_answer() {
+        let port = spawn_duplicating_agent("1.3.6.1.9").await;
+        let mut client = test_client(port, SnmpVersion::V2c).await;
+        for oid in ["1.3.6.1.1", "1.3.6.1.2", "1.3.6.1.3"] {
+            let got = client.get(&[oid]).await.unwrap();
+            assert_eq!(got.keys().collect::<Vec<_>>(), vec![oid]);
+        }
+    }
+
+    #[tokio::test]
+    async fn v1_walk_uses_getnext_and_stops_at_end_of_mib() {
+        let port = spawn_duplicating_agent("1.3.6.1.9").await;
+        let mut client = test_client(port, SnmpVersion::V1).await;
+        let oids: Vec<String> = client.walk("1.3.6.1.9", 32, 256).await.unwrap().into_iter().map(|(oid, _)| oid).collect();
+        assert_eq!(oids, vec!["1.3.6.1.9.1", "1.3.6.1.9.2", "1.3.6.1.9.3"]);
+    }
+
+    #[test]
+    fn reply_id_reads_the_msg_id_for_v3() {
+        let v3 = build_v3_message(4242, 4, b"engine", 1, 1, "user", 0, b"", &seq(&[]));
+        assert_eq!(reply_id(&v3.message), Some(4242));
+        assert_eq!(reply_id(b"junk"), None);
     }
 }

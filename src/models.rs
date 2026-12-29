@@ -57,6 +57,7 @@ pub struct User {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SnmpVersionChoice {
+    V1,
     V2c,
     V3,
 }
@@ -64,18 +65,21 @@ pub enum SnmpVersionChoice {
 impl SnmpVersionChoice {
     pub fn as_str(&self) -> &'static str {
         match self {
+            SnmpVersionChoice::V1 => "v1",
             SnmpVersionChoice::V2c => "v2c",
             SnmpVersionChoice::V3 => "v3",
         }
     }
     pub fn from_str(s: &str) -> SnmpVersionChoice {
         match s {
+            "v1" => SnmpVersionChoice::V1,
             "v3" => SnmpVersionChoice::V3,
             _ => SnmpVersionChoice::V2c,
         }
     }
     pub fn label(&self) -> &'static str {
         match self {
+            SnmpVersionChoice::V1 => "SNMPv1",
             SnmpVersionChoice::V2c => "SNMPv2c",
             SnmpVersionChoice::V3 => "SNMPv3",
         }
@@ -121,9 +125,9 @@ impl SnmpCredentialProfile {
     pub fn validate(&self) -> Vec<(&'static str, String)> {
         let mut errors = Vec::new();
         match self.version {
-            SnmpVersionChoice::V2c => {
+            SnmpVersionChoice::V1 | SnmpVersionChoice::V2c => {
                 if self.community.is_empty() {
-                    errors.push(("community", "Community string is required for SNMPv2c profiles.".to_string()));
+                    errors.push(("community", "Community string is required for SNMPv1 and SNMPv2c profiles.".to_string()));
                 }
             }
             SnmpVersionChoice::V3 => {
