@@ -120,16 +120,15 @@ fn assemble_snmp_supplies(rows: &[(String, SnmpValue)]) -> Vec<NewSupplyLevel> {
     }
 
     let prefix = format!("{}.", oids::PRT_MARKER_SUPPLIES_TABLE);
-    let mut by_index: std::collections::BTreeMap<i64, Entry> = std::collections::BTreeMap::new();
+    let mut by_index: std::collections::BTreeMap<(i64, i64), Entry> = std::collections::BTreeMap::new();
 
     for (oid, value) in rows {
         let Some(suffix) = oid.strip_prefix(&prefix) else { continue };
         let parts: Vec<&str> = suffix.split('.').collect();
-        if parts.len() != 2 {
-            continue;
-        }
-        let (Ok(col), Ok(idx)) = (parts[0].parse::<i64>(), parts[1].parse::<i64>()) else { continue };
-        let entry = by_index.entry(idx).or_default();
+        // RFC 3805: rows are indexed by hrDeviceIndex *and* the supply index.
+        let [col, device, idx] = parts[..] else { continue };
+        let (Ok(col), Ok(device), Ok(idx)) = (col.parse::<i64>(), device.parse::<i64>(), idx.parse::<i64>()) else { continue };
+        let entry = by_index.entry((device, idx)).or_default();
         match col {
             6 => {
                 if let Some(b) = value.as_bytes() {
@@ -157,7 +156,7 @@ fn assemble_snmp_supplies(rows: &[(String, SnmpValue)]) -> Vec<NewSupplyLevel> {
 
     by_index
         .into_iter()
-        .map(|(idx, e)| NewSupplyLevel {
+        .map(|((_, idx), e)| NewSupplyLevel {
             index: idx as i32,
             source: "snmp".to_string(),
             name: e.description.unwrap_or_default(),
@@ -600,4 +599,25 @@ pub async fn run_poll(db: &Db, only_ids: Option<&[i64]>, include_disabled: bool,
     }
 
     Ok(PollRunSummary { polled, online })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn snmp_supplies_use_the_two_part_table_index() {
+        let cell = |suffix: &str, v: SnmpValue| (format!("{}.{suffix}", oids::PRT_MARKER_SUPPLIES_TABLE), v);
+        let rows = vec![
+            cell("6.1.1", SnmpValue::OctetString(b"Black Toner".to_vec())),
+            cell("6.1.2", SnmpValue::OctetString(b"Cyan Toner".to_vec())),
+            cell("8.1.1", SnmpValue::Integer(200)),
+            cell("8.1.2", SnmpValue::Integer(100)),
+            cell("9.1.1", SnmpValue::Integer(50)),
+            cell("9.1.2", SnmpValue::Integer(8)),
+        ];
+        let supplies = assemble_snmp_supplies(&rows);
+        let got: Vec<_> = supplies.iter().map(|s| (s.index, s.name.as_str(), s.level_percent())).collect();
+        assert_eq!(got, vec![(1, "Black Toner", Some(25.0)), (2, "Cyan Toner", Some(8.0))]);
+    }
 }

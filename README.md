@@ -11,113 +11,21 @@ crypto crates (hashing, AEAD, block ciphers) are fair game and used deliberately
 never to avoid depending on *any* library, just the ones that would hand you the SNMP/IPP protocol
 itself pre-built.
 
-## ⚠️ This could not be compiled in the environment that wrote it -- read this first
+## Verification status
 
-The sandbox this was written in has `crates.io` and `static.crates.io` blocked by network policy
-(confirmed via explicit 403 "policy denial" responses and failed DNS resolution), the same way the
-original Django build's environment had PyPI blocked. That means **`cargo build` has never
-actually been run against this code.** Every module was written as carefully as possible and
-cross-checked line-by-line against the working, tested Python implementation, but Rust's compiler
-is unusually good at catching the kind of small mistakes (an unresolved import, a trait bound that
-doesn't quite line up, a lifetime issue) that only a real build will surface.
+The project was originally written without access to crates.io and had never been compiled. It has
+since been built and exercised for real:
 
-**What that means practically:** run `cargo build` yourself as the first step, and if it errors,
-paste the error back -- most Rust compiler errors point at an exact line and are quick to fix even
-without re-deriving the whole module. A few spots are flagged below as the most likely place to
-need a small fix, roughly in descending order of risk:
+- Builds on Linux, and cross-compiles for Windows (`x86_64-pc-windows-gnu`).
+- `cargo test` covers BER, SNMP PDU framing, RFC 3414 key localization, privacy-cipher round trips,
+  supply-table parsing, and creating/re-opening a fresh SQLite database.
+- Run end to end on both SQLite and MySQL 8.0: login, roles, every add/edit/delete/restore page,
+  CSV export, live logs, retention and purging.
+- SNMP polled against net-snmp's `snmpd`: v2c, and v3 noAuthNoPriv, authNoPriv (SHA-1) and authPriv
+  (MD5+DES, and SHA-1/224/256/384/512 + AES-128).
 
-1. **`src/winservice.rs`, the Windows Service Control Manager glue** (added when the Windows
-   installer/service support was built -- see "Running as a service" below). This is OS-API glue
-   around the `windows-service` crate, written from memory of its examples; the method names/call
-   shapes on `ServiceManager`/`Service` (`local_computer`, `create_service`, `set_description`,
-   `open_service`, ...) are the most likely things to need a small correction against whatever
-   `windows-service` version you build with -- check docs.rs if `cargo build` flags this file. One
-   structural thing *was* checked without compiling, by parsing the whole module tree with
-   `rustc --cfg windows` (no linked crates, so it can't resolve types, but it does catch real syntax
-   errors): no parse errors, only the expected "crate not found" cascades. The part that can't be
-   checked that way at all -- whether `main()` safely hands the thread to
-   `service_dispatcher::start()` before any Tokio runtime exists, and whether the control-handler
-   callback correctly reports StartPending/Running/StopPending/Stopped to the SCM -- needs an actual
-   Windows build to confirm.
-2. **Multiple SNMP profiles per printer, and editing a printer** (`Db::create_printer`/
-   `Db::update_printer`/`list_all_printer_snmp_links`/`list_snmp_profiles_for_printer`/
-   `printer_snmp_profile_ids` in `src/db.rs`, the try-each-profile-in-order loop in `poll_printer`
-   in `src/poll.rs`, and the SNMP-profile picker + form parsing shared by `add_printer_get`/
-   `add_printer_post`/`edit_printer_get`/`edit_printer_post` in `src/web.rs` -- see "Multiple SNMP
-   logins per printer" and "Editing a printer" below). The riskiest single piece of this is
-   `add_printer_post`/`edit_printer_post` switching from a typed `Form<PrinterFormBody>` to
-   `Form<HashMap<String, String>>`, since the picker's `profile_{i}_id`/`profile_{i}_use`/
-   `profile_{i}_order` fields aren't a fixed, compile-time-known set -- this is standard
-   `serde_urlencoded` usage (deserializing a flat key/value form body into a
-   `HashMap<String, String>` is one of its documented use cases), but it's new to this codebase,
-   which until now only ever used fixed-field `#[derive(Deserialize)]` structs for form bodies.
-   `Db::update_printer`'s delete-then-reinsert of `printer_snmp_profiles` inside the same
-   transaction as the `UPDATE printers` statement follows the same transactional pattern
-   `create_printer` already used. The `printer_snmp_profiles` join-table SQL and the per-printer
-   grouping logic in `run_poll` follow the same dynamic-WHERE/bind-list and query-then-group
-   patterns already used elsewhere in this
-   file, so those are lower risk than the form-parsing change.
-3. **Deleting a printer** (`Db::ensure_printer_deleted_at_column`/`soft_delete_printer`/
-   `restore_printer`/`purge_deleted_printers`/`list_deleted_printers` in `src/db.rs`, and the new
-   routes/handlers/templates in `src/web.rs` -- see "Deleting a printer" below). Two specific
-   pieces here are new to this project and worth checking first if `cargo build` (or a real run)
-   flags anything: `ensure_printer_deleted_at_column`'s existence-check-then-`ALTER TABLE` dance
-   (`PRAGMA table_info(printers)` for SQLite, `information_schema.columns` for MySQL) is the first
-   schema change in this project that alters an existing table rather than creating a new one, so
-   it's never been tested against a real database at all; and `purge_deleted_printers`'s explicit,
-   ordered deletes of `supply_levels`/`poll_results`/`printer_snmp_profiles` (rather than relying
-   on the schema's declared `ON DELETE CASCADE`/`SET NULL`) is new logic, even though the reasoning
-   behind it (SQLite never gets `PRAGMA foreign_keys = ON` here, so those clauses aren't actually
-   enforced there) was double-checked against SQLite's own documented default.
-4. **`src/web.rs`'s `logs_stream` handler, the Server-Sent-Events glue** (the Logs page's live
-   tail -- see "Live SNMP/IPP logs + retention" below). `axum::response::sse::{Event, KeepAlive,
-   Sse}` is part of axum's core (no extra feature flag), and `async-stream`'s `stream!` macro
-   (used so the "poll the DB every 2 seconds, yield any new rows" loop can be written with a plain
-   `yield` instead of hand-implementing the `Stream` trait) is a well-established, widely-used
-   crate -- but this combination, plus whether `Sse<S>` correctly implements `IntoResponse` for
-   the `Result<Event, Infallible>` item type produced here, is new surface area that's never been
-   compiled. If this is what errors, the fix is almost certainly a types-don't-quite-line-up issue
-   in `logs_stream` itself, not anything structural.
-5. **`src/protocols/snmp.rs`, the AES-128-CFB/DES-CBC block-cipher plumbing** (functions
-   `aes128_cfb_crypt`/`des_cbc_crypt`). These build the CFB/CBC cipher *modes* directly on the
-   `aes`/`des` crates' block-level `BlockEncrypt`/`BlockDecrypt`/`KeyInit` traits and
-   `cipher::generic_array::GenericArray`, deliberately avoiding the higher-level `cfb-mode`/`cbc`
-   mode crates (fewer unfamiliar APIs to get wrong in one pass). The exact trait/type names and
-   where `generic_array`/`typenum` live have moved around across RustCrypto crate versions before,
-   so this is the single likeliest spot to need an import or type-path tweak. The module's own doc
-   comment flags this too. **This logic was verified independently** -- the RFC 3414 Appendix A.3
-   key-localization math it depends on was checked against the published test vectors in the
-   Python build, and the SNMPv3 message-framing logic (including two subtle bugs found and fixed
-   during the Python build -- see below) was ported line-for-line -- but the Rust-specific
-   *cipher-trait wiring* itself is unverified.
-6. **`src/web.rs` + `templates/*.html`, the Askama/Axum integration.** Askama template field names
-   were hand-checked against every template file (see the "templates" note below), but the crate
-   wiring itself (`askama_axum`'s blanket `IntoResponse` impl, `axum-extra`'s `SignedCookieJar`
-   composing with a tuple response, the multi-header CSV response tuple in `printer_report_csv`,
-   `Key::derive_from`) is exactly the kind of glue code that's right 95% of the time from memory and
-   wrong in a small way the other 5%.
-7. **`src/db.rs`, sqlx's `Any` driver.** Using one driver that dispatches to either SQLite or MySQL
-   at runtime is somewhat less common than picking one backend at compile time, so if anything in
-   the dependency graph is version-mismatched this is where it'll show up (e.g. in
-   `sqlx::any::install_default_drivers()` or the `AnyRow`/`Row::try_get` calls) -- including the
-   log-listing queries added for the Logs page, which build their `WHERE`/bind-value lists
-   dynamically the same way `list_printers`/`low_supplies` already did.
-8. Everything else -- `ber.rs`, `oids.rs`, the pure (non-network, non-DB) logic in `ipp.rs`,
-   `connectivity.rs`, and `poll.rs`'s supply-table assembly -- **was independently verified** by
-   copying the dependency-free parts into standalone files and compiling+running them with plain
-   `rustc --edition 2021 --test some_file.rs` (no Cargo, no network, since even that was blocked).
-   Real `cargo test` output for those modules, not just code that looks right:
-   - `protocols::ber`: 10/10 tests (BER/ASN.1 encode/decode, including a full GetRequest PDU shape)
-   - IPP encode/decode (request building, attribute-group parsing, multivalued attributes via the
-     zero-length-name continuation mechanism, error paths): 12/12 tests
-   - Connectivity's `ping` argument construction and output-summary-line extraction: 6/6 tests
-   - The hand-rolled base64 used for credential-encryption-key handling, against the RFC 4648
-     section 10 test vectors plus a full 0-255 byte round-trip: 6/6 tests
-   - The SNMP-supply-table-to-rows and IPP-marker-array-to-rows assembly logic (the part of
-     `poll.rs` most likely to have an off-by-one or column-mapping bug): 7/7 tests
-
-If `cargo build` succeeds outright, treat that as a pleasant surprise rather than an assumption --
-and if it doesn't, the error message plus this list should make the fix fast.
+**Not verified yet:** running as a Windows service (compiled only), IPP against anything but a
+minimal fake server, IPP over TLS, and any physical printer.
 
 ## What's hand-rolled vs. what isn't
 
@@ -183,7 +91,7 @@ every startup. If the schema ever needs a second version, add `0002_*.sql` to *b
 ## Setup
 
 1. Copy `.env.example` to `.env` and fill it in (see below).
-2. `cargo build --release` (see the warning at the top of this file).
+2. `cargo build --release` (see "Verification status" above).
 3. Create the first account -- there's no public sign-up page and no Django-admin superuser to
    fall back on here, so the very first Manager account is created directly against the database:
    ```
@@ -247,10 +155,8 @@ user.
 sandbox this was built in, by substituting a dummy stand-in binary for the not-yet-compiled real
 one and actually running `dpkg -i` / `dpkg -r` / `dpkg -P` against it end-to-end (as root, in a
 container, so `systemctl` itself predictably no-ops with "not booted with systemd" -- those calls
-are all guarded with `|| true` and the install/remove/purge still completed correctly around them).
-That's a stronger verification than most of this project could get (see below) precisely because
-packaging logic doesn't need the real Rust binary to compile -- only the real `serve`/`poll`/
-`create-user` behavior inside it is still unverified for the reasons described next.
+are all guarded with `|| true` and the install/remove/purge still completed correctly around them). The real
+binary has not yet been installed through the package.
 
 ### `.env` variables
 

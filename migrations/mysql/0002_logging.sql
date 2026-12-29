@@ -6,7 +6,7 @@
 
 CREATE TABLE IF NOT EXISTS event_logs (
     id BIGINT PRIMARY KEY AUTO_INCREMENT,
-    created_at DATETIME NOT NULL,
+    created_at VARCHAR(30) NOT NULL,
     level VARCHAR(10) NOT NULL DEFAULT 'info',
     source VARCHAR(20) NOT NULL DEFAULT 'poll',
     printer_id INT NULL,

@@ -4,13 +4,17 @@
 -- EXISTS` portably (older server versions reject it), so indexes are
 -- declared inline on the `CREATE TABLE` instead -- the main reason this
 -- schema needed a separate per-dialect file rather than one shared script.
+--
+-- Column types are limited to what sqlx's `Any` driver can decode: flags are
+-- SMALLINT (it rejects TINYINT) and timestamps are VARCHAR holding RFC 3339
+-- text (it rejects DATETIME, and MySQL rejects the trailing `Z`).
 
 CREATE TABLE IF NOT EXISTS users (
     id INT PRIMARY KEY AUTO_INCREMENT,
     username VARCHAR(150) NOT NULL UNIQUE,
     password_hash VARCHAR(255) NOT NULL,
     role VARCHAR(20) NOT NULL DEFAULT 'viewer',
-    created_at DATETIME NOT NULL
+    created_at VARCHAR(30) NOT NULL
 ) ENGINE=InnoDB;
 
 CREATE TABLE IF NOT EXISTS snmp_credential_profiles (
@@ -25,8 +29,8 @@ CREATE TABLE IF NOT EXISTS snmp_credential_profiles (
     priv_password VARCHAR(600) NOT NULL DEFAULT '',
     context_name VARCHAR(200) NOT NULL DEFAULT '',
     context_engine_id VARCHAR(200) NOT NULL DEFAULT '',
-    created_at DATETIME NOT NULL,
-    updated_at DATETIME NOT NULL
+    created_at VARCHAR(30) NOT NULL,
+    updated_at VARCHAR(30) NOT NULL
 ) ENGINE=InnoDB;
 
 CREATE TABLE IF NOT EXISTS printers (
@@ -37,16 +41,16 @@ CREATE TABLE IF NOT EXISTS printers (
     location VARCHAR(255) NOT NULL DEFAULT '',
     snmp_profile_id INT NULL,
     snmp_port INT NOT NULL DEFAULT 161,
-    ipp_enabled TINYINT(1) NOT NULL DEFAULT 1,
+    ipp_enabled SMALLINT NOT NULL DEFAULT 1,
     ipp_port INT NOT NULL DEFAULT 631,
-    ipp_use_tls TINYINT(1) NOT NULL DEFAULT 0,
+    ipp_use_tls SMALLINT NOT NULL DEFAULT 0,
     ipp_path VARCHAR(255) NOT NULL DEFAULT '/ipp/print',
     web_panel_override_url VARCHAR(500) NOT NULL DEFAULT '',
-    enabled TINYINT(1) NOT NULL DEFAULT 1,
+    enabled SMALLINT NOT NULL DEFAULT 1,
     notes TEXT NOT NULL,
     added_by_id INT NULL,
-    created_at DATETIME NOT NULL,
-    updated_at DATETIME NOT NULL,
+    created_at VARCHAR(30) NOT NULL,
+    updated_at VARCHAR(30) NOT NULL,
     INDEX idx_printers_ip_address (ip_address),
     CONSTRAINT fk_printers_snmp_profile FOREIGN KEY (snmp_profile_id) REFERENCES snmp_credential_profiles(id),
     CONSTRAINT fk_printers_added_by FOREIGN KEY (added_by_id) REFERENCES users(id) ON DELETE SET NULL
@@ -55,15 +59,15 @@ CREATE TABLE IF NOT EXISTS printers (
 CREATE TABLE IF NOT EXISTS poll_results (
     id INT PRIMARY KEY AUTO_INCREMENT,
     printer_id INT NOT NULL,
-    polled_at DATETIME NOT NULL,
-    online TINYINT(1) NOT NULL DEFAULT 0,
+    polled_at VARCHAR(30) NOT NULL,
+    online SMALLINT NOT NULL DEFAULT 0,
     connectivity_method VARCHAR(10) NOT NULL DEFAULT 'none',
     connectivity_detail VARCHAR(255) NOT NULL DEFAULT '',
-    snmp_attempted TINYINT(1) NOT NULL DEFAULT 0,
-    snmp_success TINYINT(1) NOT NULL DEFAULT 0,
+    snmp_attempted SMALLINT NOT NULL DEFAULT 0,
+    snmp_success SMALLINT NOT NULL DEFAULT 0,
     snmp_error TEXT NOT NULL,
-    ipp_attempted TINYINT(1) NOT NULL DEFAULT 0,
-    ipp_success TINYINT(1) NOT NULL DEFAULT 0,
+    ipp_attempted SMALLINT NOT NULL DEFAULT 0,
+    ipp_success SMALLINT NOT NULL DEFAULT 0,
     ipp_error TEXT NOT NULL,
     status_code VARCHAR(50) NOT NULL DEFAULT '',
     status_message VARCHAR(255) NOT NULL DEFAULT '',

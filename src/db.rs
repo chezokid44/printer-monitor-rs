@@ -14,8 +14,7 @@
 //! has no real datetime type) and MySQL, and sort correctly as plain text.
 //! Booleans are likewise stored and bound as 0/1 integers rather than via
 //! Any's `bool` decode/encode, to avoid depending on that working
-//! identically across both backends in a sandbox where this crate cannot be
-//! compiled -- see the crate README.
+//! identically across both backends.
 
 use std::collections::HashMap;
 
@@ -74,6 +73,18 @@ fn bool_to_i64(b: bool) -> i64 {
     }
 }
 
+/// Reads a TEXT/LONGTEXT column. sqlx's `Any` driver reports MySQL's TEXT
+/// family as a blob (SQLite's as text), so a plain `String` read only works
+/// on one of the two backends.
+fn long_text(r: &sqlx::any::AnyRow, column: &str) -> Result<Option<String>, sqlx::Error> {
+    match r.try_get::<Option<String>, _>(column) {
+        Err(sqlx::Error::ColumnDecode { .. }) => {
+            Ok(r.try_get::<Option<Vec<u8>>, _>(column)?.map(|b| String::from_utf8_lossy(&b).into_owned()))
+        }
+        other => other,
+    }
+}
+
 /// Builds a `(?, ?, ?)` placeholder list for a dynamic-length `IN (...)`
 /// clause -- the `Any` driver (like every sqlx backend) has no native way
 /// to bind a `Vec` as a single parameter.
@@ -97,7 +108,13 @@ impl Db {
         } else {
             return Err(DbError::UnsupportedScheme(database_url.to_string()));
         };
-        let pool = AnyPoolOptions::new().max_connections(10).connect(database_url).await?;
+        // sqlx won't create a missing SQLite file unless asked to, so a
+        // fresh install could never start. An explicit `mode=` still wins.
+        let mut url = database_url.to_string();
+        if dialect == Dialect::Sqlite && !url.contains(":memory:") && !url.contains("mode=") {
+            url.push_str(if url.contains('?') { "&mode=rwc" } else { "?mode=rwc" });
+        }
+        let pool = AnyPoolOptions::new().max_connections(10).connect(&url).await?;
         let db = Db { pool, dialect, encryption_key };
         db.run_migrations().await?;
         Ok(db)
@@ -117,10 +134,10 @@ impl Db {
             ],
         };
         for sql in files {
+            // Strip comments *before* splitting: several contain a `;`.
+            let sql: String = sql.lines().filter(|l| !l.trim_start().starts_with("--")).collect::<Vec<_>>().join("\n");
             for statement in sql.split(';') {
-                let cleaned: String =
-                    statement.lines().filter(|l| !l.trim_start().starts_with("--")).collect::<Vec<_>>().join("\n");
-                let cleaned = cleaned.trim();
+                let cleaned = statement.trim();
                 if cleaned.is_empty() {
                     continue;
                 }
@@ -171,7 +188,7 @@ impl Db {
         }
         let ddl = match self.dialect {
             Dialect::Sqlite => "ALTER TABLE printers ADD COLUMN deleted_at TEXT NULL",
-            Dialect::MySql => "ALTER TABLE printers ADD COLUMN deleted_at DATETIME NULL",
+            Dialect::MySql => "ALTER TABLE printers ADD COLUMN deleted_at VARCHAR(30) NULL",
         };
         sqlx::query(ddl).execute(&self.pool).await?;
         Ok(())
@@ -182,7 +199,7 @@ impl Db {
             Dialect::Sqlite => "SELECT last_insert_rowid()",
             Dialect::MySql => "SELECT LAST_INSERT_ID()",
         };
-        let id: i64 = sqlx::query_scalar(sql).fetch_one(tx).await?;
+        let id: i64 = sqlx::query_scalar(sql).fetch_one(&mut **tx).await?;
         Ok(id)
     }
 
@@ -361,7 +378,7 @@ impl Db {
             ipp_path: r.try_get::<String, _>("ipp_path")?,
             web_panel_override_url: r.try_get::<String, _>("web_panel_override_url")?,
             enabled: r.try_get::<i64, _>("enabled")? != 0,
-            notes: r.try_get::<String, _>("notes")?,
+            notes: long_text(r, "notes")?.unwrap_or_default(),
             added_by_id: r.try_get::<Option<i64>, _>("added_by_id")?,
             deleted_at: r.try_get::<Option<String>, _>("deleted_at")?.map(|s| parse_ts(&s)).transpose()?,
             created_at: parse_ts(&r.try_get::<String, _>("created_at")?)?,
@@ -704,8 +721,8 @@ impl Db {
     // -----------------------------------------------------------------
 
     fn row_to_poll_result(&self, r: &sqlx::any::AnyRow) -> Result<PollResult, DbError> {
-        let raw_snmp = r.try_get::<Option<String>, _>("raw_snmp")?;
-        let raw_ipp = r.try_get::<Option<String>, _>("raw_ipp")?;
+        let raw_snmp = long_text(r, "raw_snmp")?;
+        let raw_ipp = long_text(r, "raw_ipp")?;
         Ok(PollResult {
             id: r.try_get::<i64, _>("id")?,
             printer_id: r.try_get::<i64, _>("printer_id")?,
@@ -715,10 +732,10 @@ impl Db {
             connectivity_detail: r.try_get::<String, _>("connectivity_detail")?,
             snmp_attempted: r.try_get::<i64, _>("snmp_attempted")? != 0,
             snmp_success: r.try_get::<i64, _>("snmp_success")? != 0,
-            snmp_error: r.try_get::<String, _>("snmp_error")?,
+            snmp_error: long_text(r, "snmp_error")?.unwrap_or_default(),
             ipp_attempted: r.try_get::<i64, _>("ipp_attempted")? != 0,
             ipp_success: r.try_get::<i64, _>("ipp_success")? != 0,
-            ipp_error: r.try_get::<String, _>("ipp_error")?,
+            ipp_error: long_text(r, "ipp_error")?.unwrap_or_default(),
             status_code: r.try_get::<String, _>("status_code")?,
             status_message: r.try_get::<String, _>("status_message")?,
             raw_snmp: raw_snmp.and_then(|s| serde_json::from_str(&s).ok()),
@@ -887,7 +904,7 @@ impl Db {
         // across SQLite and MySQL, both of which support SUBSTR.
         let rows = sqlx::query(
             "SELECT SUBSTR(polled_at, 1, 10) AS day, COUNT(*) AS total, \
-             SUM(CASE WHEN online = 1 THEN 1 ELSE 0 END) AS online_count \
+             COUNT(CASE WHEN online = 1 THEN 1 END) AS online_count \
              FROM poll_results WHERE polled_at >= ? GROUP BY day ORDER BY day",
         )
         .bind(&since_str)
@@ -915,7 +932,7 @@ impl Db {
 
     pub async fn printer_poll_counts(&self, printer_id: i64) -> Result<(i64, i64), DbError> {
         let row = sqlx::query(
-            "SELECT COUNT(*) AS total, SUM(CASE WHEN online = 1 THEN 1 ELSE 0 END) AS online_count \
+            "SELECT COUNT(*) AS total, COUNT(CASE WHEN online = 1 THEN 1 END) AS online_count \
              FROM poll_results WHERE printer_id = ?",
         )
         .bind(printer_id)
@@ -1003,7 +1020,7 @@ impl Db {
             source: LogSource::from_str(&r.try_get::<String, _>("source")?),
             printer_id: r.try_get::<Option<i64>, _>("printer_id")?,
             printer_name: r.try_get::<Option<String>, _>("printer_name")?,
-            message: r.try_get::<String, _>("message")?,
+            message: long_text(r, "message")?.unwrap_or_default(),
         })
     }
 
@@ -1152,5 +1169,26 @@ impl Db {
         let cutoff = (Utc::now() - chrono::Duration::days(days)).to_rfc3339_opts(SecondsFormat::Millis, true);
         let res = sqlx::query("DELETE FROM event_logs WHERE created_at < ?").bind(&cutoff).execute(&self.pool).await?;
         Ok(res.rows_affected())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A fresh SQLite path must be created, migrated, and survive the
+    /// migrations being re-run on the next startup.
+    #[tokio::test]
+    async fn fresh_sqlite_database_is_created_and_migrations_are_repeatable() {
+        let path = std::env::temp_dir().join(format!("printer_monitor_test_{}.db", rand::random::<u64>()));
+        let url = format!("sqlite://{}", path.display());
+        let first = Db::connect(&url, String::new()).await.unwrap();
+        first.create_user("alice", "hash", Role::Manager).await.unwrap();
+        first.pool.close().await;
+        let second = Db::connect(&url, String::new()).await.unwrap();
+        assert_eq!(second.get_user_by_username("alice").await.unwrap().unwrap().username, "alice");
+        assert!(second.list_printers(true, None).await.unwrap().is_empty());
+        second.pool.close().await;
+        let _ = std::fs::remove_file(path);
     }
 }

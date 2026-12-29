@@ -47,7 +47,9 @@ use models::Role;
 /// directory next to the `.env` they write.
 fn load_dotenv() {
     let Ok(contents) = std::fs::read_to_string(".env") else { return };
-    for line in contents.lines() {
+    // Windows PowerShell 5.1's `-Encoding utf8` writes a BOM, which would
+    // otherwise become part of the first key's name.
+    for line in contents.trim_start_matches('\u{feff}').lines() {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') {
             continue;
@@ -136,6 +138,15 @@ enum ServiceAction {
 }
 
 fn main() -> anyhow::Result<()> {
+    // The Service Control Manager starts services in System32, so `.env`
+    // and relative paths need the exe's own directory instead.
+    #[cfg(windows)]
+    if std::env::args().skip(1).take(2).eq(["service", "run"]) {
+        if let Some(dir) = std::env::current_exe()?.parent() {
+            std::env::set_current_dir(dir)?;
+        }
+    }
+
     load_dotenv();
     tracing_subscriber::fmt().with_env_filter(tracing_subscriber::EnvFilter::from_default_env()).init();
 

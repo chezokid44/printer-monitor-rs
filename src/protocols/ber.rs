@@ -110,7 +110,7 @@ pub fn decode_tlv(data: &[u8], pos: usize) -> Result<(u8, &[u8], usize), BerErro
     }
     let tag = data[pos];
     let (length, pos) = decode_length(data, pos + 1)?;
-    if pos + length > data.len() {
+    if length > data.len() - pos {
         return Err(BerError::TruncatedTlv);
     }
     Ok((tag, &data[pos..pos + length], pos + length))

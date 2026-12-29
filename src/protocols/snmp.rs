@@ -4,8 +4,7 @@
 //! math was verified against the RFC 3414 Appendix A.3 test vectors and its
 //! full wire protocol against fake UDP agents, so this port follows its
 //! structure line-for-line wherever possible to minimize the risk of
-//! translation bugs (this file could not be compiled in the environment
-//! that wrote it -- see the crate-level README).
+//! translation bugs.
 //!
 //! Supports: SNMPv2c GET/GETNEXT/GETBULK (community string); SNMPv3
 //! GET/GETNEXT/GETBULK with USM (RFC 3414): auth = MD5/SHA1/SHA224/256/
@@ -16,16 +15,9 @@
 //! derivation was never standardised in an RFC -- see snmp.py's original
 //! comment on this, carried over below).
 //!
-//! # Highest-risk section in this file
 //! `aes128_cfb_crypt` and `des_cbc_crypt` below build CFB/CBC block-cipher
-//! modes directly on the `aes`/`des` crates' block-level `BlockEncrypt`/
-//! `BlockDecrypt`/`KeyInit` traits (deliberately NOT the higher-level
-//! `cfb-mode`/`cbc` mode crates, to reduce the surface of unfamiliar APIs
-//! this port depends on). The block-cipher trait plumbing (exact type for
-//! a "block", exact trait method names) is the single spot in this whole
-//! project most likely to need a small fix once `cargo build` actually
-//! runs against real crate versions. If it fails to compile here, this is
-//! the first place to look.
+//! modes directly on the `aes`/`des` crates' block-level traits rather than
+//! using the higher-level `cfb-mode`/`cbc` crates.
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -35,7 +27,7 @@ use cipher::generic_array::typenum::{U16, U8};
 use cipher::generic_array::GenericArray;
 use cipher::{BlockDecrypt, BlockEncrypt, KeyInit};
 use digest::Digest;
-use hmac::Mac;
+use hmac::{Hmac, Mac};
 use md5::Md5;
 use sha1::Sha1;
 use sha2::{Sha224, Sha256, Sha384, Sha512};
@@ -162,22 +154,28 @@ fn random_request_id() -> i64 {
 }
 
 fn encode_pdu(pdu_tag: u8, request_id: i64, oids: &[&str], error_status: i64, error_index: i64) -> Result<Vec<u8>, SnmpError> {
-    let body = seq(&[
+    // The PDU tag itself is the (implicit) SEQUENCE, so the fields go directly
+    // inside it -- wrapping them in another SEQUENCE makes agents drop it.
+    let body = [
         ber::encode_integer(request_id),
         ber::encode_integer(error_status),
         ber::encode_integer(error_index),
         encode_varbind_list(oids)?,
-    ]);
+    ]
+    .concat();
     Ok(ber::encode_tlv(pdu_tag, &body))
 }
 
 fn encode_getbulk_pdu(request_id: i64, non_repeaters: i64, max_repetitions: i64, oids: &[&str]) -> Result<Vec<u8>, SnmpError> {
-    let body = seq(&[
+    // The PDU tag itself is the (implicit) SEQUENCE, so the fields go directly
+    // inside it -- wrapping them in another SEQUENCE makes agents drop it.
+    let body = [
         ber::encode_integer(request_id),
         ber::encode_integer(non_repeaters),
         ber::encode_integer(max_repetitions),
         encode_varbind_list(oids)?,
-    ]);
+    ]
+    .concat();
     Ok(ber::encode_tlv(ber::PDU_GET_BULK_REQUEST, &body))
 }
 
@@ -337,32 +335,30 @@ pub fn derive_localized_key(password: &str, engine_id: &[u8], auth_protocol: Aut
     Ok(kul)
 }
 
-fn hmac_digest<D>(key: &[u8], data: &[u8]) -> Vec<u8>
-where
-    D: Digest,
-    hmac::Hmac<D>: Mac,
-{
-    let mut mac = <hmac::Hmac<D> as Mac>::new_from_slice(key).expect("HMAC accepts a key of any length");
-    Mac::update(&mut mac, data);
-    Mac::finalize(mac).into_bytes().to_vec()
+/// Generic over the whole MAC (`Hmac<Md5>`, ...) rather than the digest:
+/// `Hmac<D>` for an arbitrary `D: Digest` needs a pile of `digest::core_api`
+/// bounds that would only restate what the concrete types already satisfy.
+fn hmac_digest<M: Mac + KeyInit>(key: &[u8], data: &[u8]) -> Vec<u8> {
+    let mut mac = <M as Mac>::new_from_slice(key).expect("HMAC accepts a key of any length");
+    mac.update(data);
+    mac.finalize().into_bytes().to_vec()
 }
 
 fn hmac_truncated(auth_protocol: AuthProtocol, key: &[u8], data: &[u8]) -> Vec<u8> {
     let (full, trunc) = match auth_protocol {
-        AuthProtocol::Md5 => (hmac_digest::<Md5>(key, data), 12),
-        AuthProtocol::Sha1 => (hmac_digest::<Sha1>(key, data), 12),
-        AuthProtocol::Sha224 => (hmac_digest::<Sha224>(key, data), 16),
-        AuthProtocol::Sha256 => (hmac_digest::<Sha256>(key, data), 24),
-        AuthProtocol::Sha384 => (hmac_digest::<Sha384>(key, data), 32),
-        AuthProtocol::Sha512 => (hmac_digest::<Sha512>(key, data), 48),
+        AuthProtocol::Md5 => (hmac_digest::<Hmac<Md5>>(key, data), 12),
+        AuthProtocol::Sha1 => (hmac_digest::<Hmac<Sha1>>(key, data), 12),
+        AuthProtocol::Sha224 => (hmac_digest::<Hmac<Sha224>>(key, data), 16),
+        AuthProtocol::Sha256 => (hmac_digest::<Hmac<Sha256>>(key, data), 24),
+        AuthProtocol::Sha384 => (hmac_digest::<Hmac<Sha384>>(key, data), 32),
+        AuthProtocol::Sha512 => (hmac_digest::<Hmac<Sha512>>(key, data), 48),
         AuthProtocol::None => (Vec::new(), 0),
     };
     full[..trunc.min(full.len())].to_vec()
 }
 
 // ---------------------------------------------------------------------
-// DES-CBC and AES-128-CFB, built directly on the block-cipher traits (see
-// the module-level "highest-risk section" comment above).
+// DES-CBC and AES-128-CFB, built directly on the block-cipher traits.
 // ---------------------------------------------------------------------
 
 fn des_cbc_crypt(key: &[u8], iv: &[u8], data: &[u8], encrypt: bool) -> Vec<u8> {
@@ -523,12 +519,18 @@ fn parse_v3_message(data: &[u8]) -> Result<ParsedV3Message, SnmpError> {
         return Err(SnmpError::Malformed(format!("malformed SNMPv3 message ({} top-level fields, expected 4)", items.len())));
     }
     let header_items = ber::iter_sequence(items[1].1)?;
+    if header_items.len() < 4 {
+        return Err(SnmpError::Malformed("malformed SNMPv3 header".into()));
+    }
     let msg_id = ber::decode_integer(header_items[0].1);
     let flags = header_items[2].1.first().copied().unwrap_or(0);
 
     let (_sec_tag, sec_params_raw) = items[2];
     let (_usm_seq_tag, usm_content, _) = ber::decode_tlv(sec_params_raw, 0)?;
     let usm_items = ber::iter_sequence(usm_content)?;
+    if usm_items.len() < 6 {
+        return Err(SnmpError::Malformed("malformed SNMPv3 security parameters".into()));
+    }
 
     let (scoped_tag, scoped_value) = items[3];
     let encrypted = scoped_tag == ber::TAG_OCTET_STRING;
@@ -905,6 +907,12 @@ impl SnmpClient {
 
     fn decrypt_scoped_pdu(&self, parsed: &ParsedV3Message) -> Result<Vec<u8>, SnmpError> {
         let creds = &self.credentials;
+        if parsed.priv_params.len() != 8 {
+            return Err(SnmpError::Malformed("SNMPv3 privacy parameters must be 8 bytes".into()));
+        }
+        if creds.priv_protocol == PrivProtocol::Des && parsed.scoped_pdu_data.len() % 8 != 0 {
+            return Err(SnmpError::Malformed("DES ciphertext is not a multiple of 8 bytes".into()));
+        }
         let engine_id = if !parsed.engine_id.is_empty() {
             &parsed.engine_id
         } else {
@@ -937,4 +945,49 @@ fn hex_decode(s: &str) -> Vec<u8> {
         .step_by(2)
         .filter_map(|i| clean.get(i..i + 2).and_then(|b| u8::from_str_radix(b, 16).ok()))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pdu_fields(pdu: &[u8]) -> Vec<u8> {
+        let (_, body, _) = ber::decode_tlv(pdu, 0).unwrap();
+        ber::iter_sequence(body).unwrap().iter().map(|(tag, _)| *tag).collect()
+    }
+
+    /// The four fields must sit directly inside the PDU tag, not inside a
+    /// nested SEQUENCE (which real agents reject).
+    #[test]
+    fn pdu_fields_are_not_wrapped_in_an_extra_sequence() {
+        let expected = vec![ber::TAG_INTEGER, ber::TAG_INTEGER, ber::TAG_INTEGER, ber::TAG_SEQUENCE];
+        assert_eq!(pdu_fields(&encode_pdu(ber::PDU_GET_REQUEST, 1, &["1.3.6.1.2.1.1.1.0"], 0, 0).unwrap()), expected);
+        assert_eq!(pdu_fields(&encode_getbulk_pdu(1, 0, 10, &["1.3.6.1.2.1.43"]).unwrap()), expected);
+    }
+
+    /// RFC 3414 Appendix A.3 published vectors.
+    #[test]
+    fn key_localization_matches_rfc3414() {
+        let engine = hex_decode("000000000000000000000002");
+        let md5 = derive_localized_key("maplesyrup", &engine, AuthProtocol::Md5).unwrap();
+        assert_eq!(md5, hex_decode("526f5eed9fcce26f8964c2930787d82b"));
+        let sha = derive_localized_key("maplesyrup", &engine, AuthProtocol::Sha1).unwrap();
+        assert_eq!(sha, hex_decode("6695febc9288e36282235fc7151f128497b38f3f"));
+    }
+
+    #[test]
+    fn privacy_ciphers_roundtrip() {
+        let data = [7u8; 24];
+        assert_eq!(des_cbc_decrypt(&[1; 8], &[2; 8], &des_cbc_encrypt(&[1; 8], &[2; 8], &data)), data);
+        let partial = &data[..21]; // CFB must cope with a short final block
+        let enc = aes_cfb_crypt(&[1; 16], &[2; 16], partial, true).unwrap();
+        assert_eq!(aes_cfb_crypt(&[1; 16], &[2; 16], &enc, false).unwrap(), partial);
+    }
+
+    #[test]
+    fn malformed_v3_messages_are_errors_not_panics() {
+        let short = seq(&[ber::encode_integer(3), seq(&[]), ber::encode_octet_string(&seq(&[])), seq(&[])]);
+        assert!(parse_v3_message(&short).is_err());
+        assert!(parse_v3_message(&[0x30, 0x88, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]).is_err());
+    }
 }

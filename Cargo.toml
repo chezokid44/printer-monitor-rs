@@ -11,7 +11,7 @@ path = "src/main.rs"
 # --- async runtime + web ---
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "process", "fs", "signal", "time", "io-util", "sync"] }
 axum = { version = "0.7", features = ["macros"] }
-axum-extra = { version = "0.9", features = ["cookie", "cookie-signed"] }
+axum-extra = { version = "0.9", features = ["cookie", "cookie-signed", "cookie-key-expansion"] }
 tower = "0.4"
 tower-http = { version = "0.5", features = ["trace"] }
 
@@ -30,7 +30,7 @@ askama_axum = "0.4"
 
 # --- database (SQLite for dev, MySQL for production -- selected at
 # runtime via DB_ENGINE, both compiled in via sqlx's `Any` driver) ---
-sqlx = { version = "0.7", default-features = false, features = [
+sqlx = { version = "0.8", default-features = false, features = [
     "runtime-tokio", "tls-rustls", "any", "sqlite", "mysql", "chrono",
 ] }
 

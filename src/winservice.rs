@@ -6,14 +6,7 @@
 //! SNMP/IPP wrapper -- see README's hand-rolled-vs-not table, same
 //! reasoning as the rest of this project).
 //!
-//! ⚠️ Of everything in this project, this file is the *least* verified: it's
-//! OS-API glue that can only be meaningfully checked by actually compiling
-//! and running it on Windows, which this sandbox cannot do (see README).
-//! The exact method names/signatures on `ServiceManager`/`Service`
-//! (`local_computer`, `create_service`, `set_description`, ...) were
-//! written from memory of the crate's examples and may need small
-//! corrections against whatever `windows-service` version you build with --
-//! check its docs.rs page first if `cargo build` flags this file.
+//! Note: this compiles, but has never been run on Windows.
 //!
 //! Three pieces:
 //!   - [`install`]/[`uninstall`]: talk to the Service Control Manager
@@ -127,7 +120,9 @@ fn run_service() -> anyhow::Result<()> {
 
     let status_handle = service_control_handler::register(SERVICE_NAME, move |control_event| match control_event {
         ServiceControl::Stop | ServiceControl::Shutdown => {
-            shutdown_notify_for_handler.notify_waiters();
+            // notify_one (not notify_waiters) stores a permit, so a Stop that
+            // arrives before the server starts waiting isn't lost.
+            shutdown_notify_for_handler.notify_one();
             ServiceControlHandlerResult::NoError
         }
         ServiceControl::Interrogate => ServiceControlHandlerResult::NoError,

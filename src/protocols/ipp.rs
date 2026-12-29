@@ -87,8 +87,8 @@ pub fn printer_state_name(code: i64) -> &'static str {
 pub enum IppError {
     #[error("{0}")]
     Protocol(String),
-    #[error("could not reach {host}:{port}{path}: {source}")]
-    Connection { host: String, port: u16, path: String, source: String },
+    #[error("could not reach {host}:{port}{path}: {reason}")]
+    Connection { host: String, port: u16, path: String, reason: String },
     #[error("HTTP {status} from {host}:{port}{path}")]
     Http { status: u16, host: String, port: u16, path: String },
     #[error("IPP status 0x{0:04x}")]
@@ -404,7 +404,7 @@ impl IppClient {
             host: self.host.clone(),
             port: self.port,
             path: self.normalized_path(),
-            source: source.to_string(),
+            reason: source.to_string(),
         };
 
         // SSL verification is intentionally disabled here, same as the

@@ -25,7 +25,7 @@ use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use axum::Router;
-use axum_extra::extract::cookie::{Cookie, Key, SignedCookieJar};
+use axum_extra::extract::cookie::{Cookie, Key, SameSite, SignedCookieJar};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use serde::Deserialize;
 
@@ -135,13 +135,15 @@ async fn login_post(State(state): State<AppState>, jar: SignedCookieJar, Form(bo
         .into_response();
     }
     let user = user.expect("checked Some above");
-    let cookie = Cookie::new("session", user.id.to_string());
+    // SameSite=Lax is this app's only CSRF mitigation (see README), so set
+    // it explicitly rather than relying on browser defaults.
+    let cookie = Cookie::build(("session", user.id.to_string())).path("/").http_only(true).same_site(SameSite::Lax).build();
     let jar = jar.add(cookie);
     (jar, Redirect::to(safe_redirect_target(&body.next))).into_response()
 }
 
 async fn logout_post(jar: SignedCookieJar) -> Response {
-    let jar = jar.remove(Cookie::new("session", ""));
+    let jar = jar.remove(Cookie::build("session").path("/"));
     (jar, Redirect::to("/login")).into_response()
 }
 

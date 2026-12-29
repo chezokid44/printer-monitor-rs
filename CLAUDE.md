@@ -18,30 +18,6 @@ This is a **from-scratch Rust rewrite** (Axum + SQLx + Askama) of an earlier
 Django/Python build. The Django version exists too but is not the one
 published here — only the Rust rewrite was asked to go on GitHub.
 
-## Immediate first task
-
-A previous Claude session (running in a sandbox with no GitHub push access
-at all — not even `gh repo create` worked there) prepared this repo locally:
-`git init`, a `.gitignore`, and **one clean initial commit on `main`**. It
-could not push. The empty GitHub repo `chezokid44/printer-monitor-rs` has
-since been created by the user (public) and this Claude Code session should
-have real push access to it.
-
-**If `origin` isn't already set up and pushed:**
-
-```
-git remote add origin https://github.com/chezokid44/printer-monitor-rs.git
-git push -u origin main
-```
-
-If `origin` already exists and/or `main` is already pushed, skip straight to
-whatever the user actually asked this session to do.
-
-The placeholder git author on that initial commit is
-`Mike <noreply@users.noreply.github.com>` (deliberately not the user's real
-email, to avoid putting it in public commit history). Leave it unless the
-user asks you to change it.
-
 ## Hard rule carried over from every previous round of this project
 
 **Never replace the hand-rolled SNMP/IPP protocol code with a wrapper
@@ -51,46 +27,17 @@ been asked for explicitly and repeatedly throughout this project's history
 SNMP/IPP, it should only be a general-purpose primitive (e.g. a crypto
 crate for AES/DES/SHA, never an SNMP- or IPP-specific library).
 
-## Current, unresolved state: this has never been `cargo build`-ed
+## Current state
 
-The sandbox that wrote this code had `crates.io` network-blocked, so
-**no build has ever actually been run against it.** Verification so far was
-limited to: compiling dependency-free logic standalone with plain `rustc`
-(41 tests, all passing — BER/ASN.1, IPP encode/decode, connectivity helpers,
-base64, SNMP/IPP supply-table assembly), and parsing the whole module tree
-with `rustc --cfg windows --emit=metadata` (no linked crates, so it can't
-resolve types, but it does catch real syntax errors — none found, every
-reported error was an expected "crate not found" cascade).
+Builds and runs on Linux with SQLite and MySQL 8.0; see README.md's "Verification status" for what
+has and hasn't been exercised. The Windows service code compiles but has never been run on Windows.
 
-**Your first useful action in a real environment is almost certainly
-`cargo build` and fixing whatever it reports.** README.md's section
-"⚠️ This could not be compiled in the environment that wrote it" has a
-ranked list of the specific spots most likely to need a fix, roughly in
-descending order of risk:
+Constraints learned from running it:
 
-1. `src/winservice.rs` — Windows Service Control Manager glue (the
-   `windows-service` crate's exact method names/call shapes were written
-   from memory).
-2. Multiple-SNMP-profiles-per-printer and edit-printer code in
-   `src/db.rs`/`src/poll.rs`/`src/web.rs` — specifically `add_printer_post`/
-   `edit_printer_post`'s `Form<HashMap<String, String>>` parsing (new
-   pattern for this codebase).
-3. Soft-delete/restore/purge for printers (`src/db.rs`'s
-   `ensure_printer_deleted_at_column`/`purge_deleted_printers`) — the first
-   schema change in this project that alters an existing table rather than
-   creating one, and the first explicit (non-FK-cascade) multi-table delete.
-4. `src/web.rs`'s `logs_stream` — Server-Sent-Events via `axum::response::sse`
-   + `async-stream`'s `stream!` macro, never compiled together before.
-5. `src/protocols/snmp.rs` — AES-128-CFB/DES-CBC block-cipher mode plumbing
-   built directly on `aes`/`des` crate traits.
-6. `src/web.rs` + `templates/*.html` — Askama/Axum/axum-extra glue
-   (`IntoResponse`, `SignedCookieJar`, multi-header CSV response).
-7. `src/db.rs` — sqlx's `Any` driver (runtime SQLite/MySQL dispatch).
-8. Everything else (`ber.rs`, `oids.rs`, pure logic in `ipp.rs`/
-   `connectivity.rs`/`poll.rs`) — already independently verified, lowest risk.
-
-If the user reports a `cargo build` error, go straight to the matching item
-above for context before diagning the compiler message from scratch.
+- MySQL columns must be types sqlx's `Any` driver can decode: no `TINYINT` (use `SMALLINT`), no
+  `DATETIME` (timestamps are RFC 3339 text in `VARCHAR(30)`), no `DECIMAL` results (so `COUNT`, not
+  `SUM`). `TEXT` columns must be read with `long_text()` in `db.rs`.
+- Test database changes against both backends; bugs here have been runtime-only, not compile errors.
 
 ## Conventions to preserve when extending this app
 
@@ -117,7 +64,7 @@ above for context before diagning the compiler message from scratch.
 ## Full history and reasoning
 
 `README.md` in this repo has the complete setup/operational docs and the
-full risk list referenced above. If you want the round-by-round history of
+verification status referenced above. If you want the round-by-round history of
 *why* each feature looks the way it does (clarifying questions asked, bugs
 found and fixed, alternatives considered), that lives in a `claude.ai`
 Project doc the user keeps outside this repo (`claude/build-log.md`) — ask
