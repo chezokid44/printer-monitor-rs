@@ -1,0 +1,86 @@
+{% extends "base.html" %}
+{% block head_title %}Logs - Printer Monitor{% endblock %}
+{% block content %}
+
+<p><a href="/">&larr; Back to dashboard</a></p>
+<h1>Logs</h1>
+<p class="muted">SNMP/IPP activity recorded during polling -- connectivity checks, per-protocol success/failure, and errors -- plus printer delete/restore/permanent-removal actions. New lines appear automatically as soon as they're written; no need to refresh.</p>
+
+<form method="post" action="/logs/retention" class="retention-form">
+  <label for="id_retention_days" style="margin-bottom:0;">Keep logs for</label>
+  <input type="number" id="id_retention_days" name="retention_days" min="0" max="3650" value="{{ retention_days }}">
+  <span class="muted">days (0 = keep forever)</span>
+  <button type="submit" class="btn secondary">Save</button>
+</form>
+
+<form method="get" action="/logs" class="log-filters">
+  <div>
+    <label for="id_printer_id">Printer</label>
+    <select id="id_printer_id" name="printer_id" onchange="this.form.submit()">
+      <option value="">All printers</option>
+      {% for p in printers %}
+      <option value="{{ p.id }}" {% if p.selected %}selected{% endif %}>{{ p.name }}</option>
+      {% endfor %}
+    </select>
+  </div>
+  <div>
+    <label for="id_level">Level</label>
+    <select id="id_level" name="level" onchange="this.form.submit()">
+      <option value="" {% if level_all_selected %}selected{% endif %}>All levels</option>
+      <option value="warn" {% if level_warn_selected %}selected{% endif %}>Warnings &amp; errors</option>
+      <option value="error" {% if level_error_selected %}selected{% endif %}>Errors only</option>
+    </select>
+  </div>
+  <noscript><button type="submit" class="btn secondary">Filter</button></noscript>
+</form>
+
+<div id="log-lines" class="log-lines">
+  {% for l in logs %}
+  <div class="log-line {{ l.level }}">[{{ l.created_at }}] {{ l.level }} {{ l.source }}{% if !l.printer_name.is_empty() %} ({{ l.printer_name }}){% endif %} -- {{ l.message }}</div>
+  {% else %}
+  <div class="log-line muted">No log lines yet -- they appear here once printers have been polled at least once.</div>
+  {% endfor %}
+</div>
+<p class="muted" id="log-status">Watching for new log lines&hellip;</p>
+
+<script>
+(function () {
+  var container = document.getElementById('log-lines');
+  var status = document.getElementById('log-status');
+  var streamUrl = '/logs/stream?after={{ last_log_id }}{{ stream_query_suffix|safe }}';
+
+  function addRow(entry) {
+    var row = document.createElement('div');
+    var cls = (entry.level === 'warn' || entry.level === 'error') ? (' ' + entry.level) : '';
+    row.className = 'log-line' + cls;
+    var when = entry.created_at || '';
+    try { when = new Date(entry.created_at).toLocaleString(); } catch (e) { /* keep raw string */ }
+    var text = '[' + when + '] ' + entry.level + ' ' + entry.source;
+    if (entry.printer_name) { text += ' (' + entry.printer_name + ')'; }
+    text += ' -- ' + entry.message;
+    row.textContent = text; // never innerHTML -- log content (printer/SNMP
+                             // text) is untrusted and must never be parsed as markup
+    container.appendChild(row);
+    container.scrollTop = container.scrollHeight;
+  }
+
+  container.scrollTop = container.scrollHeight;
+
+  if (window.EventSource) {
+    var es = new EventSource(streamUrl);
+    es.onmessage = function (ev) {
+      try { addRow(JSON.parse(ev.data)); } catch (e) { /* ignore one malformed event */ }
+    };
+    es.onerror = function () {
+      status.textContent = 'Live updates interrupted -- the browser will keep retrying automatically.';
+    };
+    es.onopen = function () {
+      status.textContent = 'Watching for new log lines\u2026';
+    };
+  } else {
+    status.textContent = 'Live updates need a browser with EventSource support -- refresh the page to see new lines.';
+  }
+})();
+</script>
+
+{% endblock %}

@@ -1,0 +1,89 @@
+{% extends "base.html" %}
+{% block head_title %}Add printer - Printer Monitor{% endblock %}
+{% block content %}
+
+<p><a href="/">&larr; Back to dashboard</a></p>
+<h1>Add a printer to be scanned</h1>
+
+{% if !errors.is_empty() %}
+<ul class="errorlist">
+  {% for e in errors %}<li>{{ e }}</li>{% endfor %}
+</ul>
+{% endif %}
+
+<form method="post" class="plain" style="max-width:520px;">
+  <p>
+    <label for="id_name">Name</label>
+    <input type="text" id="id_name" name="name" value="{{ name }}" required>
+  </p>
+  <p>
+    <label for="id_ip_address">IP address</label>
+    <input type="text" id="id_ip_address" name="ip_address" value="{{ ip_address }}" required>
+  </p>
+  <p>
+    <label for="id_hostname">Hostname</label>
+    <input type="text" id="id_hostname" name="hostname" value="{{ hostname }}">
+  </p>
+  <p>
+    <label for="id_location">Location</label>
+    <input type="text" id="id_location" name="location" value="{{ location }}">
+  </p>
+  <p>
+    <label style="display:block;">SNMP credential profile(s)</label>
+    <span class="muted">Check every profile this printer might accept. Some printers only accept one specific SNMPv3 auth/privacy combination (e.g. SHA1+AES vs. MD5+DES) because that's hard-coded on the device, so if you're not sure which one, check them all -- during polling they're tried in "try order" until one works, and every attempt (success or failure) shows up on the <a href="/logs">Logs</a> page. Leave all unchecked to skip SNMP for this printer. Add a profile on the "Add SNMP profile" page first if none exist yet.</span>
+    <table style="margin-top:0.5em;">
+      <thead><tr><th>Use</th><th>Profile</th><th>Try order</th></tr></thead>
+      <tbody>
+      {% for row in snmp_profile_rows %}
+      <tr>
+        <td>
+          <input type="hidden" name="profile_{{ loop.index0 }}_id" value="{{ row.id }}">
+          <input type="checkbox" id="id_profile_{{ loop.index0 }}_use" name="profile_{{ loop.index0 }}_use" value="1" {% if row.checked %}checked{% endif %}>
+        </td>
+        <td><label for="id_profile_{{ loop.index0 }}_use" style="margin:0;">{{ row.label }}</label></td>
+        <td><input type="number" name="profile_{{ loop.index0 }}_order" value="{{ row.order }}" min="0" max="99" style="width:4.5em;"></td>
+      </tr>
+      {% endfor %}
+      {% if snmp_profile_rows.is_empty() %}
+      <tr><td colspan="3" class="muted">No SNMP credential profiles yet.</td></tr>
+      {% endif %}
+      </tbody>
+    </table>
+  </p>
+  <p>
+    <label for="id_snmp_port">SNMP port</label>
+    <input type="text" id="id_snmp_port" name="snmp_port" value="{{ snmp_port }}">
+  </p>
+  <p class="checkbox-row">
+    <input type="checkbox" id="id_ipp_enabled" name="ipp_enabled" value="true" {% if ipp_enabled %}checked{% endif %}>
+    <label for="id_ipp_enabled" style="margin:0;">Also query this printer over IPP</label>
+  </p>
+  <p>
+    <label for="id_ipp_port">IPP port</label>
+    <input type="text" id="id_ipp_port" name="ipp_port" value="{{ ipp_port }}">
+  </p>
+  <p class="checkbox-row">
+    <input type="checkbox" id="id_ipp_use_tls" name="ipp_use_tls" value="true" {% if ipp_use_tls %}checked{% endif %}>
+    <label for="id_ipp_use_tls" style="margin:0;">Use https/ipps instead of http/ipp</label>
+  </p>
+  <p>
+    <label for="id_ipp_path">IPP path</label>
+    <input type="text" id="id_ipp_path" name="ipp_path" value="{{ ipp_path }}">
+    <span class="muted">Common values: /ipp/print, /ipp/printer, /printers/&lt;queue&gt;.</span>
+  </p>
+  <p>
+    <label for="id_web_panel_override_url">Web panel URL override</label>
+    <input type="text" id="id_web_panel_override_url" name="web_panel_override_url" value="{{ web_panel_override_url }}">
+    <span class="muted">Defaults to https://&lt;ip_address&gt;/ if left blank.</span>
+  </p>
+  <p class="checkbox-row">
+    <input type="checkbox" id="id_enabled" name="enabled" value="true" {% if enabled %}checked{% endif %}>
+    <label for="id_enabled" style="margin:0;">Include this printer in scheduled polling</label>
+  </p>
+  <p>
+    <label for="id_notes">Notes</label>
+    <textarea id="id_notes" name="notes" rows="3">{{ notes }}</textarea>
+  </p>
+  <button type="submit" class="btn">Add printer</button>
+</form>
+{% endblock %}

@@ -1,0 +1,25 @@
+[Unit]
+Description=Printer Monitor -- web dashboard (SNMP/IPP fleet monitoring)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=printer-monitor
+Group=printer-monitor
+WorkingDirectory=/opt/printer-monitor
+EnvironmentFile=/etc/printer-monitor/.env
+ExecStart=/opt/printer-monitor/bin/printer_monitor serve
+Restart=on-failure
+RestartSec=5
+
+# Hardening -- the service only needs to read its own install dir and the
+# database file under /var/lib, plus outbound network for SNMP/IPP/HTTP.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/printer-monitor
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block head_title %}Log in - Printer Monitor{% endblock %}
+{% block content %}
+<div style="max-width:360px;margin:3rem auto;">
+  <div class="card">
+    <h2 style="margin-top:0;">Log in</h2>
+    {% if let Some(msg) = error %}<ul class="errorlist"><li>{{ msg }}</li></ul>{% endif %}
+    <form method="post" class="plain">
+      <p>
+        <label for="id_username">Username</label>
+        <input type="text" id="id_username" name="username" value="{{ username_value }}" autofocus>
+      </p>
+      <p>
+        <label for="id_password">Password</label>
+        <input type="password" id="id_password" name="password">
+      </p>
+      <input type="hidden" name="next" value="{{ next }}">
+      <button type="submit" class="btn" style="width:100%;margin-top:0.5rem;">Log in</button>
+    </form>
+  </div>
+</div>
+{% endblock %}

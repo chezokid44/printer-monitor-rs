@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% block head_title %}Deleted printers - Printer Monitor{% endblock %}
+{% block content %}
+
+<p><a href="/">&larr; Back to dashboard</a></p>
+<h1>Deleted printers</h1>
+<p class="muted">
+  Deleted printers stay here, recoverable, for {{ retention_days }} days before being permanently removed
+  (along with their poll history). Every delete, restore, and permanent removal is also recorded on the
+  <a href="/logs">Logs</a> page.
+</p>
+
+<table>
+  <tr><th>Name</th><th>IP address</th><th>Deleted</th><th>Permanently removed around</th><th></th></tr>
+  {% for p in printers %}
+  <tr>
+    <td>{{ p.name }}</td>
+    <td>{{ p.ip_address }}</td>
+    <td>{{ p.deleted_at }}</td>
+    <td>{{ p.purge_at }}</td>
+    <td>
+      <form method="post" action="/printers/{{ p.id }}/restore" style="display:inline;">
+        <button type="submit" class="btn">Restore</button>
+      </form>
+    </td>
+  </tr>
+  {% endfor %}
+  {% if printers.is_empty() %}
+  <tr><td colspan="5" class="muted">Nothing in the trash.</td></tr>
+  {% endif %}
+</table>
+
+{% endblock %}

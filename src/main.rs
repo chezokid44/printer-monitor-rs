@@ -1,0 +1,243 @@
+//! CLI entrypoint. Subcommands, mirroring the Django version's
+//! `manage.py runserver` / `manage.py poll_printers` / admin-created
+//! accounts, plus Windows service registration:
+//!
+//!   printer_monitor serve [--bind 0.0.0.0:8000]
+//!   printer_monitor poll [--printer ID ...] [--concurrency N] [--include-disabled]
+//!   printer_monitor create-user --username NAME --role manager|viewer [--password PASS]
+//!   printer_monitor service install|uninstall   (Windows only)
+//!
+//! `create-user` is this version's bootstrap path for the very first
+//! account -- there's no public sign-up page and no Django-admin-created
+//! superuser to fall back on, so it talks to the database directly rather
+//! than going through the web login. After that first Manager account
+//! exists, further accounts are normally added from the "Add user" page.
+//!
+//! `main()` is deliberately a plain, non-async, non-`#[tokio::main]`
+//! function. On Windows, `service run` (what the Service Control Manager
+//! actually launches after `service install`) has to hand this thread to
+//! `windows_service::service_dispatcher` *before* any Tokio runtime exists
+//! -- see `src/winservice.rs`'s module doc comment for why. Every other
+//! command builds its own Tokio runtime via `run_async` below.
+
+mod crypto;
+mod db;
+mod models;
+mod poll;
+mod protocols;
+mod server;
+mod web;
+
+#[cfg(windows)]
+mod winservice;
+
+use std::sync::Arc;
+
+use clap::{Parser, Subcommand};
+
+use db::Db;
+use models::Role;
+
+/// A tiny hand-rolled `.env` loader (`KEY=VALUE` per line, `#` comments,
+/// optional surrounding quotes) -- avoids pulling in a `dotenvy` crate
+/// dependency for something this small. Existing environment variables
+/// always win over the file, so `FOO=bar cargo run` still overrides
+/// whatever `.env` has. Looks relative to the current directory, which is
+/// why the Windows installer and the systemd unit both set a working
+/// directory next to the `.env` they write.
+fn load_dotenv() {
+    let Ok(contents) = std::fs::read_to_string(".env") else { return };
+    for line in contents.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else { continue };
+        let key = key.trim();
+        let mut value = value.trim();
+        if (value.starts_with('"') && value.ends_with('"') && value.len() >= 2)
+            || (value.starts_with('\'') && value.ends_with('\'') && value.len() >= 2)
+        {
+            value = &value[1..value.len() - 1];
+        }
+        if std::env::var(key).is_err() {
+            std::env::set_var(key, value);
+        }
+    }
+}
+
+fn hex_encode(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+#[derive(Parser)]
+#[command(name = "printer_monitor", about = "Printer SNMP/IPP monitor: hand-rolled protocol clients, Axum dashboard.")]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Run the web dashboard server.
+    Serve {
+        /// Overrides the BIND_ADDR environment variable.
+        #[arg(long)]
+        bind: Option<String>,
+    },
+    /// Poll printers over SNMP/IPP once and record the results. Intended
+    /// to be run on a schedule (systemd timer on Linux, Task Scheduler on
+    /// Windows) for continuous monitoring.
+    Poll {
+        /// Only poll this printer ID (repeatable).
+        #[arg(long = "printer")]
+        printer_ids: Vec<i64>,
+        /// Overrides the configured polling concurrency.
+        #[arg(long)]
+        concurrency: Option<usize>,
+        /// Also poll printers with enabled=false.
+        #[arg(long)]
+        include_disabled: bool,
+    },
+    /// Create a user account. Use this to bootstrap the first Manager --
+    /// after that, further accounts are normally added from the web UI's
+    /// "Add user" page.
+    CreateUser {
+        #[arg(long)]
+        username: String,
+        /// "manager" or "viewer".
+        #[arg(long, default_value = "viewer")]
+        role: String,
+        /// If omitted, you'll be prompted (without echoing to the terminal).
+        #[arg(long)]
+        password: Option<String>,
+    },
+    /// Manage the Windows Service Control Manager registration. Windows
+    /// only -- on Linux, install the provided .deb package instead, which
+    /// wires up a systemd service/timer directly.
+    Service {
+        #[command(subcommand)]
+        action: ServiceAction,
+    },
+}
+
+#[derive(Subcommand, Clone, Copy)]
+enum ServiceAction {
+    /// Register with the Service Control Manager (run once, as
+    /// Administrator). Configures the service to auto-start and to run
+    /// `<this exe> service run` as LocalSystem.
+    Install,
+    /// Stop (if running) and remove the service registration.
+    Uninstall,
+    /// Internal: the entry point the Service Control Manager actually
+    /// launches. Not meant to be run by hand under a normal console --
+    /// `service install` configures this automatically.
+    Run,
+}
+
+fn main() -> anyhow::Result<()> {
+    load_dotenv();
+    tracing_subscriber::fmt().with_env_filter(tracing_subscriber::EnvFilter::from_default_env()).init();
+
+    let cli = Cli::parse();
+
+    match cli.command {
+        #[cfg(windows)]
+        Command::Service { action: ServiceAction::Install } => {
+            winservice::install()?;
+            println!(
+                "Service '{}' installed (auto-start, LocalSystem). Start it now with:\n  sc start {}\nor:\n  Start-Service {}",
+                winservice::SERVICE_NAME,
+                winservice::SERVICE_NAME,
+                winservice::SERVICE_NAME,
+            );
+            return Ok(());
+        }
+        #[cfg(windows)]
+        Command::Service { action: ServiceAction::Uninstall } => {
+            winservice::uninstall()?;
+            println!("Service '{}' uninstalled.", winservice::SERVICE_NAME);
+            return Ok(());
+        }
+        #[cfg(windows)]
+        Command::Service { action: ServiceAction::Run } => {
+            // Hands this thread to the Service Control Manager dispatcher.
+            // Blocks until the service stops; see winservice.rs for why
+            // this happens here, outside of any Tokio runtime.
+            return winservice::run_dispatcher();
+        }
+        #[cfg(not(windows))]
+        Command::Service { .. } => {
+            anyhow::bail!(
+                "`service` is Windows-only. On Linux, install the provided .deb package \
+                 (packaging/linux/) instead -- it registers a systemd service and timer."
+            );
+        }
+        other => {
+            let rt = tokio::runtime::Runtime::new()?;
+            rt.block_on(run_async(other))
+        }
+    }
+}
+
+/// Everything that isn't Windows service (de)registration: all of it needs
+/// a Tokio runtime and, except for the shape of the match below, is
+/// unchanged from before `service` existed.
+async fn run_async(command: Command) -> anyhow::Result<()> {
+    let database_url = std::env::var("DATABASE_URL").unwrap_or_else(|_| "sqlite://printer_monitor.db".to_string());
+    let encryption_key = std::env::var("CREDENTIAL_ENCRYPTION_KEY").unwrap_or_default();
+    if encryption_key.is_empty() {
+        tracing::warn!(
+            "CREDENTIAL_ENCRYPTION_KEY is not set -- SNMP credential secrets will be stored in PLAIN TEXT \
+             (prefixed 'plain:' so this is visible in the database). Set a 32-byte standard-base64-encoded \
+             key in your .env before pointing this at production credentials."
+        );
+    }
+    let db = Arc::new(Db::connect(&database_url, encryption_key).await?);
+
+    match command {
+        Command::Serve { bind } => {
+            let bind_addr = bind.or_else(|| std::env::var("BIND_ADDR").ok()).unwrap_or_else(|| "0.0.0.0:8000".to_string());
+            server::run(db.clone(), &bind_addr, server::ctrl_c_or_sigterm()).await?;
+        }
+
+        Command::Poll { printer_ids, concurrency, include_disabled } => {
+            let mut cfg = poll::PollingConfig::default();
+            if let Some(c) = concurrency {
+                cfg.concurrency = c;
+            } else if let Ok(c) = std::env::var("POLL_CONCURRENCY").unwrap_or_default().parse::<usize>() {
+                cfg.concurrency = c;
+            }
+            let only_ids = if printer_ids.is_empty() { None } else { Some(printer_ids.as_slice()) };
+
+            println!("Polling printers (concurrency={})...", cfg.concurrency);
+            let summary = poll::run_poll(&db, only_ids, include_disabled, cfg).await?;
+            if summary.polled == 0 {
+                println!("No printers matched -- nothing to poll.");
+            } else {
+                println!("Done: {}/{} printer(s) online.", summary.online, summary.polled);
+            }
+        }
+
+        Command::CreateUser { username, role, password } => {
+            let role = Role::from_str_opt(&role).ok_or_else(|| anyhow::anyhow!("--role must be 'manager' or 'viewer'"))?;
+            let password = match password {
+                Some(p) => p,
+                None => rpassword::prompt_password("Password: ")?,
+            };
+            if password.len() < 8 {
+                anyhow::bail!("password must be at least 8 characters");
+            }
+            let hash = crypto::hash_password(&password).map_err(|e| anyhow::anyhow!(e.to_string()))?;
+            let id = db.create_user(&username, &hash, role).await?;
+            println!("Created user #{id}: {username} ({})", role.as_str());
+        }
+
+        // Install/Uninstall/Run are intercepted in main() before run_async
+        // is ever called, on every platform (a non-Windows build bails out
+        // on `Service` in main() directly). Reaching here would be a bug.
+        Command::Service { .. } => unreachable!("Service is handled in main() before run_async"),
+    }
+
+    Ok(())
+}

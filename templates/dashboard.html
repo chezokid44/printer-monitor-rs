@@ -1,0 +1,109 @@
+{% extends "base.html" %}
+{% block head_title %}Dashboard - Printer Monitor{% endblock %}
+{% block content %}
+
+<div class="cards">
+  <div class="card"><div class="muted">Total printers</div><div class="num">{{ total }}</div></div>
+  <div class="card online"><div class="muted">Online</div><div class="num">{{ online }}</div></div>
+  <div class="card offline"><div class="muted">Offline</div><div class="num">{{ offline }}</div></div>
+  <div class="card low"><div class="muted">Low supplies (&lt;{{ low_supply_threshold }}%)</div><div class="num">{{ low_supplies.len() }}</div></div>
+</div>
+
+<div class="chart-box">
+  <div class="section-title" style="margin-top:0;">Fleet uptime, last 14 days</div>
+  {% if has_uptime_data %}
+    <canvas id="uptimeChart" height="80"></canvas>
+  {% else %}
+    <p class="muted">No poll history yet -- run <code>printer_monitor poll</code> to start collecting data.</p>
+  {% endif %}
+</div>
+
+<div class="chart-box">
+  <div class="section-title" style="margin-top:0;">Lowest current supply level per printer</div>
+  {% if has_supply_data %}
+    <canvas id="supplyChart" height="80"></canvas>
+  {% else %}
+    <p class="muted">No supply-level readings yet.</p>
+  {% endif %}
+</div>
+
+{% if !low_supplies.is_empty() %}
+<div class="section-title">Printers needing attention</div>
+<table>
+  <tr><th>Printer</th><th>Supply</th><th>Level</th></tr>
+  {% for s in low_supplies %}
+  <tr>
+    <td><a href="/printers/{{ s.printer_id }}">{{ s.printer_name }}</a></td>
+    <td>{{ s.supply_label }}</td>
+    <td>{{ s.level_percent }}%</td>
+  </tr>
+  {% endfor %}
+</table>
+{% endif %}
+
+<div class="section-title">Printers</div>
+<table>
+  <tr><th>Name</th><th>IP address</th><th>Location</th><th>Status</th><th>Last polled</th></tr>
+  {% for p in printers %}
+  <tr>
+    <td><a href="/printers/{{ p.id }}">{{ p.name }}</a></td>
+    <td>{{ p.ip_address }}</td>
+    <td>{% if p.location.is_empty() %}-{% else %}{{ p.location }}{% endif %}</td>
+    <td>
+      {% if p.status_label == "never" %}
+        <span class="badge unknown">never polled</span>
+      {% else if p.status_label == "online" %}
+        <span class="badge online">online</span>
+      {% else %}
+        <span class="badge offline">offline</span>
+      {% endif %}
+      {% if let Some(msg) = p.status_message %}<span class="muted"> {{ msg }}</span>{% endif %}
+    </td>
+    <td>{% if let Some(t) = p.last_polled %}{{ t }}{% else %}-{% endif %}</td>
+  </tr>
+  {% endfor %}
+  {% if printers.is_empty() %}
+  <tr><td colspan="5" class="muted">No printers yet.{% if can_manage %} <a href="/printers/add">Add one</a>.{% endif %}</td></tr>
+  {% endif %}
+</table>
+
+<script id="uptime-labels" type="application/json">{{ uptime_labels_json }}</script>
+<script id="uptime-values" type="application/json">{{ uptime_values_json }}</script>
+<script id="supply-labels" type="application/json">{{ lowest_supply_labels_json }}</script>
+<script id="supply-values" type="application/json">{{ lowest_supply_values_json }}</script>
+<script id="supply-threshold" type="application/json">{{ low_supply_threshold_json }}</script>
+
+<script>
+(function() {
+  const uptimeLabels = JSON.parse(document.getElementById('uptime-labels').textContent);
+  const uptimeValues = JSON.parse(document.getElementById('uptime-values').textContent);
+  const uptimeCanvas = document.getElementById('uptimeChart');
+  if (uptimeCanvas) {
+    new Chart(uptimeCanvas, {
+      type: 'line',
+      data: { labels: uptimeLabels, datasets: [{ label: '% online', data: uptimeValues, borderColor: '#2563eb', backgroundColor: 'rgba(37,99,235,0.1)', tension: 0.25, fill: true }] },
+      options: { scales: { y: { min: 0, max: 100 } }, plugins: { legend: { display: false } } },
+    });
+  }
+
+  const supplyLabels = JSON.parse(document.getElementById('supply-labels').textContent);
+  const supplyValues = JSON.parse(document.getElementById('supply-values').textContent);
+  const threshold = JSON.parse(document.getElementById('supply-threshold').textContent);
+  const supplyCanvas = document.getElementById('supplyChart');
+  if (supplyCanvas) {
+    new Chart(supplyCanvas, {
+      type: 'bar',
+      data: {
+        labels: supplyLabels,
+        datasets: [{
+          label: 'Lowest supply %',
+          data: supplyValues,
+          backgroundColor: supplyValues.map(v => v < threshold ? '#dc2626' : '#2563eb'),
+        }],
+      },
+      options: { scales: { y: { min: 0, max: 100 } }, plugins: { legend: { display: false } } },
+    });
+  }
+})();
+</script>
+{% endblock %}

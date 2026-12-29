@@ -1,0 +1,73 @@
+{% extends "base.html" %}
+{% block head_title %}Add SNMP profile - Printer Monitor{% endblock %}
+{% block content %}
+
+<p><a href="/">&larr; Back to dashboard</a></p>
+<h1>Add an SNMP credential profile</h1>
+<p class="muted">There is no admin site in this version of the app -- SNMP credential profiles and user accounts are
+managed from these two "Add" pages instead. Secrets are encrypted at rest the same way either way.</p>
+
+{% if !errors.is_empty() %}
+<ul class="errorlist">
+  {% for e in errors %}<li>{{ e }}</li>{% endfor %}
+</ul>
+{% endif %}
+
+<form method="post" class="plain" style="max-width:520px;">
+  <p>
+    <label for="id_name">Name</label>
+    <input type="text" id="id_name" name="name" value="{{ name }}" required>
+    <span class="muted">Friendly name shown when assigning this profile to a printer, e.g. 'Office SNMPv2c'.</span>
+  </p>
+  <p>
+    <label for="id_version">Version</label>
+    <select id="id_version" name="version">
+      <option value="v2c" {% if version == "v2c" %}selected{% endif %}>SNMPv2c</option>
+      <option value="v3" {% if version == "v3" %}selected{% endif %}>SNMPv3</option>
+    </select>
+  </p>
+  <p>
+    <label for="id_community">Community string (SNMPv2c)</label>
+    <input type="text" id="id_community" name="community" value="{{ community }}">
+  </p>
+  <p>
+    <label for="id_username">Username (SNMPv3 security name)</label>
+    <input type="text" id="id_username" name="username" value="{{ snmp_username }}">
+  </p>
+  <p>
+    <label for="id_auth_protocol">Auth protocol (SNMPv3)</label>
+    <select id="id_auth_protocol" name="auth_protocol">
+      {% for opt in auth_protocol_options %}
+      <option value="{{ opt.value }}" {% if opt.selected %}selected{% endif %}>{{ opt.label }}</option>
+      {% endfor %}
+    </select>
+  </p>
+  <p>
+    <label for="id_auth_password">Auth passphrase (SNMPv3)</label>
+    <input type="password" id="id_auth_password" name="auth_password" value="{{ auth_password }}">
+  </p>
+  <p>
+    <label for="id_priv_protocol">Privacy protocol (SNMPv3)</label>
+    <select id="id_priv_protocol" name="priv_protocol">
+      {% for opt in priv_protocol_options %}
+      <option value="{{ opt.value }}" {% if opt.selected %}selected{% endif %}>{{ opt.label }}</option>
+      {% endfor %}
+    </select>
+    <span class="muted">AES-192/256 are not offered -- their USM key derivation was never standardised in an RFC.</span>
+  </p>
+  <p>
+    <label for="id_priv_password">Privacy passphrase (SNMPv3)</label>
+    <input type="password" id="id_priv_password" name="priv_password" value="{{ priv_password }}">
+  </p>
+  <p>
+    <label for="id_context_name">Context name (SNMPv3, optional)</label>
+    <input type="text" id="id_context_name" name="context_name" value="{{ context_name }}">
+  </p>
+  <p>
+    <label for="id_context_engine_id">Context engine ID (SNMPv3, optional, hex)</label>
+    <input type="text" id="id_context_engine_id" name="context_engine_id" value="{{ context_engine_id }}">
+    <span class="muted">Leave blank to use the discovered engine ID.</span>
+  </p>
+  <button type="submit" class="btn">Add profile</button>
+</form>
+{% endblock %}

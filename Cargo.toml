@@ -1,0 +1,79 @@
+[package]
+name = "printer_monitor"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "printer_monitor"
+path = "src/main.rs"
+
+[dependencies]
+# --- async runtime + web ---
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "process", "fs", "signal", "time", "io-util", "sync"] }
+axum = { version = "0.7", features = ["macros"] }
+axum-extra = { version = "0.9", features = ["cookie", "cookie-signed"] }
+tower = "0.4"
+tower-http = { version = "0.5", features = ["trace"] }
+
+# --- the live-tail Server-Sent-Events stream on the Logs page (src/web.rs's
+# `logs_stream` handler). `axum::response::sse` is part of axum's core, no
+# extra feature needed; `async-stream`'s `stream!` macro just makes writing
+# "poll the DB every couple of seconds, yield any new rows" as a Stream
+# readable without hand-implementing the `Stream` trait. ---
+async-stream = "0.3"
+
+# --- templates (askama_axum provides the `IntoResponse` impl for any
+# `askama::Template` -- axum integration lives in that separate crate,
+# not as a feature flag on `askama` itself) ---
+askama = "0.12"
+askama_axum = "0.4"
+
+# --- database (SQLite for dev, MySQL for production -- selected at
+# runtime via DB_ENGINE, both compiled in via sqlx's `Any` driver) ---
+sqlx = { version = "0.7", default-features = false, features = [
+    "runtime-tokio", "tls-rustls", "any", "sqlite", "mysql", "chrono",
+] }
+
+# --- HTTP client, for IPP transport + the web-panel connectivity check ---
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+
+# --- SNMPv3 crypto primitives (NOT snmp/ipp wrapper crates -- see README).
+# CBC/CFB modes are hand-rolled directly on the block-cipher traits below
+# (see snmp.rs's module doc comment), so there is no `cbc`/`cfb-mode` crate
+# dependency -- only the block-level primitives and their shared traits. ---
+md-5 = "0.10"
+sha1 = "0.10"
+sha2 = "0.10"
+digest = "0.10"
+hmac = "0.12"
+des = "0.8"
+aes = "0.8"
+cipher = "0.4"
+rand = "0.8"
+
+# --- credential-at-rest encryption + password hashing ---
+aes-gcm = "0.10"
+argon2 = { version = "0.5", features = ["password-hash"] }
+
+# --- misc ---
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+csv = "1.3"
+chrono = { version = "0.4", features = ["serde"] }
+clap = { version = "4", features = ["derive"] }
+anyhow = "1"
+thiserror = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+rpassword = "7"
+
+
+# --- Windows Service Control Manager integration (src/winservice.rs) --
+# only pulled in when actually building for Windows. General-purpose OS
+# integration crate, not an SNMP/IPP wrapper -- same reasoning as the
+# crypto crates above. ---
+[target.'cfg(windows)'.dependencies]
+windows-service = "0.7"
+
+[profile.release]
+opt-level = 2

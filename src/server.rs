@@ -1,0 +1,110 @@
+//! Shared Axum-server bootstrap, used by both the plain `serve` CLI command
+//! and the Windows service runner (`src/winservice.rs`). Factored out so
+//! the two call sites -- one shutting down on Ctrl+C/SIGTERM, the other on
+//! a Service Control Manager Stop control -- share one definition of "how
+//! the web server actually starts" instead of two copies that can drift
+//! apart.
+
+use std::future::Future;
+use std::sync::Arc;
+use std::time::Duration;
+
+use crate::db::Db;
+use crate::web;
+
+/// Reads `SESSION_SECRET` from the environment, or falls back to a random
+/// one-run-only secret (logging a warning) if it's unset or empty. Shared
+/// so the CLI `serve` path and the Windows service path warn identically.
+pub fn session_secret_or_warn() -> String {
+    match std::env::var("SESSION_SECRET") {
+        Ok(s) if !s.is_empty() => s,
+        _ => {
+            tracing::warn!(
+                "SESSION_SECRET is not set -- using a random key for this run only, so everyone will be \
+                 logged out the next time the server restarts. Set SESSION_SECRET (any long random \
+                 string) in your .env for production."
+            );
+            let mut buf = [0u8; 64];
+            for b in buf.iter_mut() {
+                *b = rand::random();
+            }
+            crate::hex_encode(&buf)
+        }
+    }
+}
+
+/// How often the long-running `serve` process re-checks the configured log
+/// retention period (and the fixed 10-day deleted-printer grace period) and
+/// purges anything older. `poll` also purges both once at the end of every
+/// run (see `poll.rs`) -- this is only needed to enforce them on a
+/// deployment that runs `serve` but schedules `poll` rarely, or not through
+/// this binary at all.
+const RETENTION_CHECK_INTERVAL: Duration = Duration::from_secs(3600);
+
+/// Builds the router and serves it on `bind_addr` until `shutdown` resolves,
+/// then drains in-flight requests and returns.
+pub async fn run(db: Arc<Db>, bind_addr: &str, shutdown: impl Future<Output = ()> + Send + 'static) -> anyhow::Result<()> {
+    spawn_retention_task(db.clone());
+
+    let session_secret = session_secret_or_warn();
+    let cookie_key = axum_extra::extract::cookie::Key::derive_from(session_secret.as_bytes());
+    let state = web::AppState { db, cookie_key };
+    let app = web::build_router(state);
+
+    let listener = tokio::net::TcpListener::bind(bind_addr).await?;
+    tracing::info!("printer_monitor listening on {bind_addr}");
+    axum::serve(listener, app).with_graceful_shutdown(shutdown).await?;
+    Ok(())
+}
+
+/// Spawns a background task that purges event logs past the configured
+/// retention period, and printers past their 10-day deletion grace period,
+/// on a fixed interval for as long as the process lives. Not tied to the
+/// shutdown signal -- it's a detached loop that simply stops running when
+/// the process exits, same as any other `tokio::spawn` here that doesn't
+/// hold a `JoinHandle`.
+fn spawn_retention_task(db: Arc<Db>) {
+    tokio::spawn(async move {
+        loop {
+            match db.purge_old_logs().await {
+                Ok(0) => {}
+                Ok(n) => tracing::info!("purged {n} event log row(s) past the configured retention period"),
+                Err(e) => tracing::warn!("failed to purge old event logs: {e}"),
+            }
+            match db.purge_deleted_printers().await {
+                Ok(0) => {}
+                Ok(n) => tracing::info!("permanently removed {n} printer(s) past their 10-day deletion grace period"),
+                Err(e) => tracing::warn!("failed to purge deleted printers: {e}"),
+            }
+            tokio::time::sleep(RETENTION_CHECK_INTERVAL).await;
+        }
+    });
+}
+
+/// Resolves on Ctrl+C, or on SIGTERM (what `systemctl stop` sends) on Unix.
+/// Used by the plain `serve` command. The Windows service runner uses its
+/// own shutdown future, wired to the Service Control Manager's Stop control
+/// instead -- there's no SIGTERM/Ctrl+C equivalent there.
+pub async fn ctrl_c_or_sigterm() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+
+    #[cfg(unix)]
+    let terminate = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut sig) => {
+                sig.recv().await;
+            }
+            Err(_) => std::future::pending::<()>().await,
+        }
+    };
+
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        _ = ctrl_c => {}
+        _ = terminate => {}
+    }
+}

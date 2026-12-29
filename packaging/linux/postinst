@@ -1,0 +1,93 @@
+#!/bin/sh
+# postinst for printer-monitor.deb -- runs after files are unpacked.
+set -e
+
+SERVICE_USER="printer-monitor"
+INSTALL_DIR="/opt/printer-monitor"
+ENV_FILE="/etc/printer-monitor/.env"
+SETUP_CODE_FILE="/etc/printer-monitor/setup-code.txt"
+DATA_DIR="/var/lib/printer-monitor"
+ADMIN_USER="admin"
+
+case "$1" in
+    configure)
+        if ! getent passwd "$SERVICE_USER" >/dev/null 2>&1; then
+            adduser --system --group --home "$DATA_DIR" --no-create-home \
+                --disabled-login --shell /usr/sbin/nologin "$SERVICE_USER"
+        fi
+
+        mkdir -p "$DATA_DIR"
+        chown "$SERVICE_USER:$SERVICE_USER" "$DATA_DIR"
+        chmod 750 "$DATA_DIR"
+
+        NEW_INSTALL=0
+        if [ ! -f "$ENV_FILE" ]; then
+            NEW_INSTALL=1
+            ENC_KEY="$(head -c32 /dev/urandom | base64)"
+            SESSION_SECRET="$(head -c32 /dev/urandom | base64)"
+            DATABASE_URL="sqlite://$DATA_DIR/printer_monitor.db"
+            cat > "$ENV_FILE" <<EOF
+DATABASE_URL=$DATABASE_URL
+CREDENTIAL_ENCRYPTION_KEY=$ENC_KEY
+SESSION_SECRET=$SESSION_SECRET
+BIND_ADDR=0.0.0.0:8000
+EOF
+            chown "root:$SERVICE_USER" "$ENV_FILE"
+            chmod 640 "$ENV_FILE"
+        fi
+
+        systemctl daemon-reload || true
+        systemctl enable printer-monitor.service >/dev/null 2>&1 || true
+        systemctl enable printer-monitor-poll.timer >/dev/null 2>&1 || true
+        systemctl restart printer-monitor.service || true
+        systemctl restart printer-monitor-poll.timer || true
+
+        if [ "$NEW_INSTALL" = "1" ]; then
+            ADMIN_PASS="$(head -c16 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c20)"
+            CREATED_ADMIN=0
+            if env -i "DATABASE_URL=$DATABASE_URL" "CREDENTIAL_ENCRYPTION_KEY=$ENC_KEY" PATH="$PATH" HOME="$DATA_DIR" \
+                su -s /bin/sh "$SERVICE_USER" -c "cd '$INSTALL_DIR' && ./bin/printer_monitor create-user --username '$ADMIN_USER' --role manager --password '$ADMIN_PASS'" \
+                >/dev/null 2>&1
+            then
+                CREATED_ADMIN=1
+            fi
+
+            {
+                echo "Printer Monitor -- setup code ($(date -Is 2>/dev/null || date))"
+                echo "CREDENTIAL_ENCRYPTION_KEY=$ENC_KEY"
+                echo "SESSION_SECRET=$SESSION_SECRET"
+                if [ "$CREATED_ADMIN" = "1" ]; then
+                    echo "ADMIN_USERNAME=$ADMIN_USER"
+                    echo "ADMIN_PASSWORD=$ADMIN_PASS"
+                fi
+            } > "$SETUP_CODE_FILE"
+            chown "root:$SERVICE_USER" "$SETUP_CODE_FILE"
+            chmod 640 "$SETUP_CODE_FILE"
+
+            echo "==================================================================="
+            echo " Printer Monitor installed and started."
+            echo "   Web service:   systemctl status printer-monitor.service"
+            echo "   Polling timer: systemctl status printer-monitor-poll.timer"
+            echo "   Dashboard:     http://<this host>:8000/"
+            echo "==================================================================="
+            echo "COPY THESE NOW -- also saved, root-readable only, to $SETUP_CODE_FILE:"
+            echo ""
+            echo "  CREDENTIAL_ENCRYPTION_KEY = $ENC_KEY"
+            echo "  SESSION_SECRET            = $SESSION_SECRET"
+            if [ "$CREATED_ADMIN" = "1" ]; then
+                echo ""
+                echo "  First login:"
+                echo "    Username: $ADMIN_USER"
+                echo "    Password: $ADMIN_PASS"
+            else
+                echo ""
+                echo "  (Could not create the first admin account automatically -- create one"
+                echo "   yourself with: sudo -u $SERVICE_USER $INSTALL_DIR/bin/printer_monitor \\"
+                echo "   create-user --username $ADMIN_USER --role manager)"
+            fi
+            echo "==================================================================="
+        fi
+        ;;
+esac
+
+exit 0
