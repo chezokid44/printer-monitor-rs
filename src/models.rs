@@ -382,6 +382,10 @@ pub struct Site {
     /// As typed; see `discover::parse_subnets`.
     pub subnets: String,
     pub scan_enabled: bool,
+    /// Start one address a second instead of many at once.
+    pub slow_scan: bool,
+    /// Never use SNMP while searching.
+    pub ipp_only: bool,
     /// For scanning and for the printers added from here. Combined with the
     /// default community as in `poll::profiles_to_try`.
     pub snmp_profile_id: Option<i64>,
@@ -394,6 +398,10 @@ pub struct SiteInput {
     pub name: String,
     pub subnets: String,
     pub scan_enabled: bool,
+    /// Start one address a second instead of many at once.
+    pub slow_scan: bool,
+    /// Never use SNMP while searching.
+    pub ipp_only: bool,
     pub snmp_profile_id: Option<i64>,
 }
 

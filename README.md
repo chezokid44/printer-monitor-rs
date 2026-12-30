@@ -241,6 +241,9 @@ the site's page; tick the ones to monitor, or add them all. The site's name beco
 - SNMP uses the default community, or the profile chosen for the site (with the default as a fallback
   for SNMPv3). It's sent to every address that
   isn't found over IPP, so use a read-only one, or SNMPv3.
+- A scan contacts every address, up to 64 at once, which security tools may report as a port scan, and
+  other devices may report the SNMP attempts as failed logins. **Scan slowly** starts one address a
+  second instead (about 4 minutes for a /24), and **Search over IPP only** leaves SNMP out.
 - This only finds printers. Those you add are then monitored like any other, on the normal schedule.
 
 ## Printer details

@@ -22,6 +22,8 @@ use crate::protocols::snmp::SnmpClient;
 /// Per site; a full scan of this many takes a few minutes.
 pub const MAX_ADDRESSES: usize = 4096;
 const CONCURRENCY: usize = 64;
+/// The gap between addresses for sites set to scan slowly.
+const SLOW_INTERVAL: Duration = Duration::from_secs(1);
 const IPP_PORT: u16 = 631;
 const SNMP_PORT: u16 = 161;
 /// The paths printers use. A print server's own queues live elsewhere, so
@@ -177,30 +179,42 @@ pub async fn scan_site(db: &Db, scans: &SiteScans, site: &Site) -> Result<bool, 
         None => None,
     };
     let default = db.default_snmp_community().await?.map(SnmpCredentialProfile::default_community);
-    let profiles = Arc::new(profiles_to_try(own.into_iter().collect(), default.as_ref()));
+    let profiles = if site.ipp_only { Vec::new() } else { profiles_to_try(own.into_iter().collect(), default.as_ref()) };
+    let profiles = Arc::new(profiles);
 
-    let mut waiting = addresses.into_iter();
+    let mut waiting = addresses.into_iter().peekable();
+    let mut pace = tokio::time::interval(SLOW_INTERVAL);
+    pace.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut probes = JoinSet::new();
     let mut found_count = 0;
     let mut done = 0;
     let mut stopped = false;
     let mut checked = Instant::now();
     loop {
-        while probes.len() < CONCURRENCY {
+        while !site.slow_scan && probes.len() < CONCURRENCY {
             let Some(ip) = waiting.next() else { break };
             probes.spawn(probe(ip, profiles.clone()));
         }
-        // `None` once everything has been probed.
-        let Some(result) = probes.join_next().await else { break };
-        done += 1;
-        scans.lock().unwrap().insert(site.id, (done, total));
-        match result {
-            Ok(Some(f)) => {
-                db.save_discovered_printer(site.id, &f).await?;
-                found_count += 1;
+        tokio::select! {
+            Some(result) = probes.join_next() => {
+                done += 1;
+                scans.lock().unwrap().insert(site.id, (done, total));
+                match result {
+                    Ok(Some(f)) => {
+                        db.save_discovered_printer(site.id, &f).await?;
+                        found_count += 1;
+                    }
+                    Ok(None) => {}
+                    Err(e) => tracing::error!("printer search task failed: {e}"),
+                }
             }
-            Ok(None) => {}
-            Err(e) => tracing::error!("printer search task failed: {e}"),
+            _ = pace.tick(), if site.slow_scan && waiting.peek().is_some() => {
+                if let Some(ip) = waiting.next() {
+                    probes.spawn(probe(ip, profiles.clone()));
+                }
+            }
+            // Everything has been probed.
+            else => break,
         }
         if checked.elapsed() >= STOP_CHECK_INTERVAL {
             checked = Instant::now();

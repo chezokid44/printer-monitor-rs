@@ -133,6 +133,8 @@ struct SiteFormTemplate {
     name: String,
     subnets: String,
     scan_enabled: bool,
+    slow_scan: bool,
+    ipp_only: bool,
     profiles: Vec<ProfileOption>,
     max_addresses: usize,
 }
@@ -146,6 +148,8 @@ struct SiteFormBody {
     #[serde(default)]
     snmp_profile_id: String,
     scan_enabled: Option<String>,
+    slow_scan: Option<String>,
+    ipp_only: Option<String>,
 }
 
 async fn site_form(state: &AppState, user: User, site_id: Option<i64>, input: SiteInput, errors: Vec<String>) -> Response {
@@ -162,6 +166,8 @@ async fn site_form(state: &AppState, user: User, site_id: Option<i64>, input: Si
         name: input.name,
         subnets: input.subnets,
         scan_enabled: input.scan_enabled,
+        slow_scan: input.slow_scan,
+        ipp_only: input.ipp_only,
         profiles: profiles
             .into_iter()
             .map(|p| ProfileOption {
@@ -180,6 +186,8 @@ fn check_form(body: SiteFormBody) -> (SiteInput, Vec<String>) {
         name: body.name.trim().to_string(),
         subnets: body.subnets.trim().to_string(),
         scan_enabled: body.scan_enabled.is_some(),
+        slow_scan: body.slow_scan.is_some(),
+        ipp_only: body.ipp_only.is_some(),
         snmp_profile_id: body.snmp_profile_id.parse().ok(),
     };
     let mut errors = Vec::new();
@@ -199,7 +207,14 @@ fn check_form(body: SiteFormBody) -> (SiteInput, Vec<String>) {
 async fn add_site_get(State(state): State<AppState>, jar: SignedCookieJar) -> Response {
     match require_manager(&state, &jar).await {
         Ok(user) => {
-            let blank = SiteInput { name: String::new(), subnets: String::new(), scan_enabled: true, snmp_profile_id: None };
+            let blank = SiteInput {
+                name: String::new(),
+                subnets: String::new(),
+                scan_enabled: true,
+                slow_scan: false,
+                ipp_only: false,
+                snmp_profile_id: None,
+            };
             site_form(&state, user, None, blank, Vec::new()).await
         }
         Err(r) => r,
@@ -227,7 +242,14 @@ async fn add_site_post(State(state): State<AppState>, jar: SignedCookieJar, Form
 async fn edit_site_get(State(state): State<AppState>, jar: SignedCookieJar, Path(id): Path<i64>) -> Response {
     match manager_and_site(&state, &jar, id).await {
         Ok((user, s)) => {
-            let input = SiteInput { name: s.name, subnets: s.subnets, scan_enabled: s.scan_enabled, snmp_profile_id: s.snmp_profile_id };
+            let input = SiteInput {
+                name: s.name,
+                subnets: s.subnets,
+                scan_enabled: s.scan_enabled,
+                slow_scan: s.slow_scan,
+                ipp_only: s.ipp_only,
+                snmp_profile_id: s.snmp_profile_id,
+            };
             site_form(&state, user, Some(id), input, Vec::new()).await
         }
         Err(r) => r,
@@ -298,6 +320,8 @@ struct SiteTemplate {
     name: String,
     subnets: String,
     scan_enabled: bool,
+    slow_scan: bool,
+    ipp_only: bool,
     /// The switch for all sites, on the Settings page.
     scans_on: bool,
     interval_hours: i64,
@@ -345,6 +369,8 @@ async fn site_get(State(state): State<AppState>, jar: SignedCookieJar, Path(id):
             name: site.name,
             subnets: site.subnets,
             scan_enabled: site.scan_enabled,
+            slow_scan: site.slow_scan,
+            ipp_only: site.ipp_only,
             scans_on: state.db.site_scans_enabled().await?,
             interval_hours: state.db.site_scan_interval_hours().await?,
             has_snmp: site.snmp_profile_id.is_some() || state.db.has_default_snmp_community().await?,
