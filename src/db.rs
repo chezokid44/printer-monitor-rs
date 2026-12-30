@@ -24,6 +24,7 @@ use sqlx::{AnyPool, Row};
 
 use crate::crypto;
 use crate::discover::Found;
+use crate::folders::Place;
 use crate::models::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -142,12 +143,14 @@ impl Db {
                 include_str!("../migrations/sqlite/0002_logging.sql"),
                 include_str!("../migrations/sqlite/0003_printer_snmp_profiles.sql"),
                 include_str!("../migrations/sqlite/0004_sites.sql"),
+                include_str!("../migrations/sqlite/0005_site_folders.sql"),
             ],
             Dialect::MySql => &[
                 include_str!("../migrations/mysql/0001_init.sql"),
                 include_str!("../migrations/mysql/0002_logging.sql"),
                 include_str!("../migrations/mysql/0003_printer_snmp_profiles.sql"),
                 include_str!("../migrations/mysql/0004_sites.sql"),
+                include_str!("../migrations/mysql/0005_site_folders.sql"),
             ],
         };
         for sql in files {
@@ -167,6 +170,7 @@ impl Db {
         self.ensure_printer_snmp_disabled_column().await?;
         self.ensure_site_option_columns().await?;
         self.ensure_column("printers", "site_id", "INTEGER", "INT").await?;
+        self.ensure_column("printers", "folder_id", "INTEGER", "INT").await?;
         Ok(())
     }
 
@@ -413,6 +417,7 @@ impl Db {
             hostname: r.try_get::<String, _>("hostname")?,
             location: r.try_get::<String, _>("location")?,
             site_id: r.try_get::<Option<i64>, _>("site_id")?,
+            folder_id: r.try_get::<Option<i64>, _>("folder_id")?,
             snmp_port: r.try_get::<i64, _>("snmp_port")? as i32,
             snmp_disabled: r.try_get::<i64, _>("snmp_disabled")? != 0,
             ipp_enabled: r.try_get::<i64, _>("ipp_enabled")? != 0,
@@ -438,7 +443,7 @@ impl Db {
     // dropped outright. `deleted_at` (added by `ensure_printer_deleted_at_column`
     // above) IS included -- see that fn's doc comment for why it's handled
     // differently from every other schema change in this project.
-    const PRINTER_COLUMNS: &'static str = "id, name, ip_address, hostname, location, site_id, snmp_port, snmp_disabled, \
+    const PRINTER_COLUMNS: &'static str = "id, name, ip_address, hostname, location, site_id, folder_id, snmp_port, snmp_disabled, \
          ipp_enabled, ipp_port, ipp_use_tls, ipp_path, web_panel_override_url, enabled, notes, added_by_id, \
          deleted_at, created_at, updated_at";
 
@@ -495,15 +500,16 @@ impl Db {
         let mut tx = self.pool.begin().await?;
         sqlx::query(
             "INSERT INTO printers \
-             (name, ip_address, hostname, location, site_id, snmp_port, snmp_disabled, ipp_enabled, ipp_port, \
+             (name, ip_address, hostname, location, site_id, folder_id, snmp_port, snmp_disabled, ipp_enabled, ipp_port, \
               ipp_use_tls, ipp_path, web_panel_override_url, enabled, notes, added_by_id, created_at, updated_at) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(&input.name)
         .bind(&input.ip_address)
         .bind(&input.hostname)
         .bind(&input.location)
         .bind(input.site_id)
+        .bind(input.folder_id)
         .bind(input.snmp_port as i64)
         .bind(bool_to_i64(input.snmp_disabled))
         .bind(bool_to_i64(input.ipp_enabled))
@@ -544,7 +550,7 @@ impl Db {
         let now = now_string();
         let mut tx = self.pool.begin().await?;
         let res = sqlx::query(
-            "UPDATE printers SET name = ?, ip_address = ?, hostname = ?, location = ?, site_id = ?, snmp_port = ?, snmp_disabled = ?, \
+            "UPDATE printers SET name = ?, ip_address = ?, hostname = ?, location = ?, site_id = ?, folder_id = ?, snmp_port = ?, snmp_disabled = ?, \
              ipp_enabled = ?, ipp_port = ?, ipp_use_tls = ?, ipp_path = ?, web_panel_override_url = ?, \
              enabled = ?, notes = ?, updated_at = ? WHERE id = ?",
         )
@@ -553,6 +559,7 @@ impl Db {
         .bind(&input.hostname)
         .bind(&input.location)
         .bind(input.site_id)
+        .bind(input.folder_id)
         .bind(input.snmp_port as i64)
         .bind(bool_to_i64(input.snmp_disabled))
         .bind(bool_to_i64(input.ipp_enabled))
@@ -1373,9 +1380,60 @@ impl Db {
         Ok(())
     }
 
+    pub async fn list_folders(&self) -> Result<Vec<Folder>, DbError> {
+        let rows = sqlx::query("SELECT id, site_id, parent_id, name FROM site_folders").fetch_all(&self.pool).await?;
+        rows.iter()
+            .map(|r| {
+                Ok(Folder {
+                    id: r.try_get::<i64, _>("id")?,
+                    site_id: r.try_get::<i64, _>("site_id")?,
+                    parent_id: r.try_get::<Option<i64>, _>("parent_id")?,
+                    name: r.try_get::<String, _>("name")?,
+                })
+            })
+            .collect()
+    }
+
+    pub async fn create_folder(&self, site_id: i64, parent_id: Option<i64>, name: &str) -> Result<(), DbError> {
+        sqlx::query("INSERT INTO site_folders (site_id, parent_id, name) VALUES (?, ?, ?)")
+            .bind(site_id)
+            .bind(parent_id)
+            .bind(name)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn rename_folder(&self, id: i64, name: &str) -> Result<(), DbError> {
+        sqlx::query("UPDATE site_folders SET name = ? WHERE id = ?").bind(name).bind(id).execute(&self.pool).await?;
+        Ok(())
+    }
+
+    /// Deletes a folder. What was in it moves up to where the folder was.
+    pub async fn delete_folder(&self, folder: &Folder) -> Result<(), DbError> {
+        let mut tx = self.pool.begin().await?;
+        for sql in ["UPDATE site_folders SET parent_id = ? WHERE parent_id = ?", "UPDATE printers SET folder_id = ? WHERE folder_id = ?"] {
+            sqlx::query(sql).bind(folder.parent_id).bind(folder.id).execute(&mut *tx).await?;
+        }
+        sqlx::query("DELETE FROM site_folders WHERE id = ?").bind(folder.id).execute(&mut *tx).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub async fn move_printer(&self, id: i64, place: Place) -> Result<(), DbError> {
+        sqlx::query("UPDATE printers SET site_id = ?, folder_id = ?, updated_at = ? WHERE id = ?")
+            .bind(place.site_id)
+            .bind(place.folder_id)
+            .bind(now_string())
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
     /// Lists a printer under a site, unless it's already under one.
     pub async fn put_printer_in_site(&self, printer_id: i64, site_id: i64) -> Result<bool, DbError> {
-        let res = sqlx::query("UPDATE printers SET site_id = ? WHERE id = ? AND site_id IS NULL")
+        let res = sqlx::query("UPDATE printers SET site_id = ?, folder_id = NULL WHERE id = ? AND site_id IS NULL")
             .bind(site_id)
             .bind(printer_id)
             .execute(&self.pool)
@@ -1388,7 +1446,8 @@ impl Db {
     pub async fn delete_site(&self, id: i64) -> Result<(), DbError> {
         let mut tx = self.pool.begin().await?;
         sqlx::query("DELETE FROM discovered_printers WHERE site_id = ?").bind(id).execute(&mut *tx).await?;
-        sqlx::query("UPDATE printers SET site_id = NULL WHERE site_id = ?").bind(id).execute(&mut *tx).await?;
+        sqlx::query("DELETE FROM site_folders WHERE site_id = ?").bind(id).execute(&mut *tx).await?;
+        sqlx::query("UPDATE printers SET site_id = NULL, folder_id = NULL WHERE site_id = ?").bind(id).execute(&mut *tx).await?;
         sqlx::query("DELETE FROM sites WHERE id = ?").bind(id).execute(&mut *tx).await?;
         tx.commit().await?;
         Ok(())

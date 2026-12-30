@@ -1,0 +1,11 @@
+{% for g in groups %}
+  {% if !g.path.is_empty() %}
+  <tr class="group"><th colspan="5">{% for l in g.path %}{% if !loop.first %} &rsaquo; {% endif %}<a href="{{ l.url }}">{{ l.name }}</a>{% endfor %} <span class="muted">({{ g.printers.len() }})</span></th></tr>
+  {% else if g.no_site %}{% if groups.len() > 1 %}
+  <tr class="group"><th colspan="5">No site <span class="muted">({{ g.printers.len() }})</span></th></tr>
+  {% endif %}
+  {% endif %}
+  {% for p in g.printers %}
+  {% include "_printer_row.html" %}
+  {% endfor %}
+  {% endfor %}

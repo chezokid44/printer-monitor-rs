@@ -231,7 +231,8 @@ so leave the default unset if you use SNMPv3 to avoid that. It's stored encrypte
 
 ## Sites: finding printers on your subnets
 
-Managers can add **Sites**, each with a name and one or more subnets (e.g. `192.168.1.0/24`; private
+Managers can add **Sites**, each with a name and one or more subnets or IP ranges
+(e.g. `192.168.1.0/24`, `192.168.1.10-192.168.1.50` or `192.168.1.10-50`; private
 networks only, up to 4096 addresses per site). Every address is asked over IPP (port 631) first and,
 only if no printer answers there, over SNMP (port 161). Nothing is pinged. Printers found are listed on
 the site's page; tick the ones to monitor, or add them all. They're listed under the site.
@@ -240,6 +241,9 @@ the site's page; tick the ones to monitor, or add them all. They're listed under
   Everyone can see them; click a printer for its details and reports, or a site for its printers.
 - Right-click a site or printer there for the actions your role allows, such as adding a printer to a
   site, editing or scanning. **+ New** above the list adds a printer or site.
+- Sites can have folders, such as buildings and floors, with folders inside them. Managers right-click a
+  site or folder to add, rename or delete one; what's in a deleted folder moves up a level. Managers and
+  operators move a printer by dragging it onto a site or folder.
 - The dashboard groups printers by site too. Managers and operators choose a printer's site when adding or
   editing it. When adding, the site whose subnets contain the IP address is selected, or else None.
 - Printers that were added before their site can be put in it with one button on the site's page.

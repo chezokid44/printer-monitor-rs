@@ -2,6 +2,6 @@
     <label for="id_site_id">Site</label>
     <select id="id_site_id" name="site_id">
       <option value="">None</option>
-      {% for s in sites %}<option value="{{ s.id }}" {% if s.selected %}selected{% endif %}>{{ s.name }}</option>{% endfor %}
+      {% for s in sites %}<option value="{{ s.value }}" {% if s.selected %}selected{% endif %}>{{ s.label }}</option>{% endfor %}
     </select>
   </p>

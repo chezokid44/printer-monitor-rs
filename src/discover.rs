@@ -53,36 +53,100 @@ pub struct IppEndpoint {
     pub use_tls: bool,
 }
 
-/// Parses subnets such as `192.168.1.0/24`, separated by commas, spaces or
-/// new lines, into the addresses to scan. Private ranges only: a typo
-/// mustn't send probes and an SNMP community to strangers on the internet.
-pub fn parse_subnets(text: &str) -> Result<BTreeSet<Ipv4Addr>, String> {
-    let mut out = BTreeSet::new();
-    for item in text.split(|c: char| c == ',' || c == ';' || c.is_whitespace()).filter(|s| !s.is_empty()) {
-        let bad = || format!("'{item}' is not a subnet. Use the form 192.168.1.0/24.");
-        let (address, prefix) = item.split_once('/').unwrap_or((item, "32"));
-        let address: Ipv4Addr = address.parse().map_err(|_| bad())?;
-        let prefix: u32 = prefix.parse().ok().filter(|p| *p <= 32).ok_or_else(bad)?;
-        let host_mask = u32::MAX.checked_shr(prefix).unwrap_or(0);
-        if host_mask as usize >= MAX_ADDRESSES {
+/// One entry of a site's list: the addresses to scan, and the subnet that
+/// was given, or the smallest one around a range.
+struct Range {
+    first: u32,
+    last: u32,
+    network: u32,
+    prefix: u32,
+    /// Given as `a.b.c.d/n` rather than as a range or one address.
+    is_subnet: bool,
+}
+
+impl Range {
+    fn len(&self) -> usize {
+        (self.last - self.first) as usize + 1
+    }
+
+    fn parse(item: &str) -> Result<Self, String> {
+        let bad = || format!("'{item}' is not a subnet or range. Use the form 192.168.1.0/24 or 192.168.1.10-192.168.1.50.");
+        let address = |s: &str| s.parse::<Ipv4Addr>().map(u32::from).map_err(|_| bad());
+        let range = if let Some((from, to)) = item.split_once('-') {
+            let first = address(from)?;
+            // The end can be just its last number, as in 192.168.1.10-50.
+            let last = match to.parse::<u8>() {
+                Ok(n) => first & !0xff | u32::from(n),
+                Err(_) => address(to)?,
+            };
+            if last < first {
+                return Err(format!("'{item}' ends before it starts."));
+            }
+            let prefix = (first ^ last).leading_zeros();
+            Range { first, last, network: first & !host_mask(prefix), prefix, is_subnet: false }
+        } else {
+            let (start, prefix) = item.split_once('/').unwrap_or((item, "32"));
+            let start = address(start)?;
+            let prefix: u32 = prefix.parse().ok().filter(|p| *p <= 32).ok_or_else(bad)?;
+            let network = start & !host_mask(prefix);
+            let end = network | host_mask(prefix);
+            // Leave out the network and broadcast addresses.
+            let (first, last) = if prefix <= 30 { (network + 1, end - 1) } else { (network, end) };
+            Range { first, last, network, prefix, is_subnet: prefix < 32 }
+        };
+        if range.len() > MAX_ADDRESSES {
             return Err(format!("'{item}' is too big: a site can have up to {MAX_ADDRESSES} addresses (a /20). Split it into several sites."));
         }
-        let first = u32::from(address) & !host_mask;
-        let last = first | host_mask;
-        if !is_private(first) || !is_private(last) {
+        if !is_private(range.first) || !is_private(range.last) {
             return Err(format!("'{item}' is not a private network range, so it can't be scanned."));
         }
-        // Leave out the network and broadcast addresses.
-        let range = if prefix <= 30 { first + 1..=last - 1 } else { first..=last };
-        out.extend(range.map(Ipv4Addr::from));
+        Ok(range)
+    }
+}
+
+fn host_mask(prefix: u32) -> u32 {
+    u32::MAX.checked_shr(prefix).unwrap_or(0)
+}
+
+fn parse_ranges(text: &str) -> Result<Vec<Range>, String> {
+    // Allow "192.168.1.10 - 192.168.1.50", and the dash that word
+    // processors make of it.
+    let text = text.replace('–', "-").split('-').map(str::trim).collect::<Vec<_>>().join("-");
+    text.split(|c: char| c == ',' || c == ';' || c.is_whitespace()).filter(|s| !s.is_empty()).map(Range::parse).collect()
+}
+
+/// Parses subnets such as `192.168.1.0/24` and ranges such as
+/// `192.168.1.10-192.168.1.50`, separated by commas, spaces or new lines,
+/// into the addresses to scan. Private ranges only: a typo mustn't send
+/// probes and an SNMP community to strangers on the internet.
+pub fn parse_subnets(text: &str) -> Result<BTreeSet<Ipv4Addr>, String> {
+    let mut out = BTreeSet::new();
+    for range in parse_ranges(text)? {
+        out.extend((range.first..=range.last).map(Ipv4Addr::from));
     }
     if out.is_empty() {
-        return Err("Enter at least one subnet, such as 192.168.1.0/24.".to_string());
+        return Err("Enter at least one subnet or range, such as 192.168.1.0/24 or 192.168.1.10-192.168.1.50.".to_string());
     }
     if out.len() > MAX_ADDRESSES {
         return Err(format!("That's {} addresses; a site can have up to {MAX_ADDRESSES}. Split it into several sites.", out.len()));
     }
     Ok(out)
+}
+
+/// Each entry with both its range and its subnet, for the sites pages.
+pub fn describe_subnets(text: &str) -> Vec<String> {
+    let Ok(ranges) = parse_ranges(text) else { return vec![text.to_string()] };
+    ranges
+        .iter()
+        .map(|r| {
+            let (first, last, network) = (Ipv4Addr::from(r.first), Ipv4Addr::from(r.last), Ipv4Addr::from(r.network));
+            let within = if r.is_subnet { "" } else { "within " };
+            match r.len() {
+                1 => format!("{first} (1 address)"),
+                n => format!("{first} – {last} ({within}{network}/{}, {n} addresses)", r.prefix),
+            }
+        })
+        .collect()
 }
 
 fn is_private(address: u32) -> bool {
@@ -251,6 +315,40 @@ mod tests {
         assert_eq!(parse_subnets("192.168.1.0/24").unwrap().len(), 254);
         assert_eq!(parse_subnets("10.0.0.0/20").unwrap().len(), 4094);
         assert_eq!(parse_subnets("100.64.0.0/24").unwrap().len(), 254);
+    }
+
+    #[test]
+    fn ranges_expand_to_every_address() {
+        let ends = |text: &str| {
+            let a = parse_subnets(text).unwrap();
+            format!("{} {} {}", a.first().unwrap(), a.last().unwrap(), a.len())
+        };
+        for same in ["192.168.1.10-192.168.1.50", "192.168.1.10-50", " 192.168.1.10 - 192.168.1.50 ", "192.168.1.10 – 50"] {
+            assert_eq!(ends(same), "192.168.1.10 192.168.1.50 41", "{same}");
+        }
+        assert_eq!(ends("10.0.0.250-10.0.1.5"), "10.0.0.250 10.0.1.5 12");
+        assert_eq!(ends("10.0.0.0-10.0.15.255"), "10.0.0.0 10.0.15.255 4096");
+        // Overlaps are scanned once.
+        assert_eq!(ends("10.0.0.0/29, 10.0.0.4-10.0.0.8\n10.0.0.9"), "10.0.0.1 10.0.0.9 9");
+        assert!(parse_subnets("192.168.1.50-10").unwrap_err().contains("ends before"));
+        assert!(parse_subnets("10.0.0.0-10.0.16.0").unwrap_err().contains("too big"));
+        assert!(parse_subnets("10.255.255.250-11.0.0.5").unwrap_err().contains("not a private"));
+        for bad in ["10.0.0.1-", "-10.0.0.1", "10.0.0.1-256", "10.0.0.1-10.0.0.2-10.0.0.3", "10.0.0.0/24-10.0.1.0/24", "10.0.0.1-x"] {
+            assert!(parse_subnets(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn descriptions_give_range_and_subnet() {
+        assert_eq!(
+            describe_subnets("192.168.1.77/24, 192.168.1.10-50\n10.0.0.5 10.0.0.4/31"),
+            [
+                "192.168.1.1 – 192.168.1.254 (192.168.1.0/24, 254 addresses)",
+                "192.168.1.10 – 192.168.1.50 (within 192.168.1.0/26, 41 addresses)",
+                "10.0.0.5 (1 address)",
+                "10.0.0.4 – 10.0.0.5 (10.0.0.4/31, 2 addresses)",
+            ]
+        );
     }
 
     #[test]

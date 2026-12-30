@@ -5,7 +5,7 @@
 <p><a href="/">&larr; Back to dashboard</a></p>
 <h1>Sites</h1>
 <p class="muted">
-  A site is a place with one or more subnets to search for printers. Printers that are found are listed on the site's
+  A site is a place with one or more subnets or IP ranges to search for printers. Printers that are found are listed on the site's
   page, where you choose which to monitor.
 </p>
 {% if !scans_on %}
@@ -18,7 +18,7 @@
   {% for s in sites %}
   <tr>
     <td><a href="/sites/{{ s.id }}">{{ s.name }}</a></td>
-    <td>{{ s.subnets }}</td>
+    <td>{% for r in s.subnets %}{% if !loop.first %}<br>{% endif %}{{ r }}{% endfor %}</td>
     <td>
       {% if let Some(p) = s.scanning %}<span class="badge online">scanning</span> <span class="muted">{{ p }}</span>
       {% else if s.scan_enabled && scans_on %}<span class="badge online">on</span>

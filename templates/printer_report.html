@@ -5,7 +5,7 @@
 <p><a href="/">&larr; Back to dashboard</a></p>
 <h1 style="margin-bottom:0.2rem;">{{ printer_name }}</h1>
 <p class="muted">
-  {{ printer_ip }}{% if let Some(s) = site_name %} &middot; {{ s }}{% endif %}{% if !printer_location.is_empty() %} &middot; {{ printer_location }}{% endif %}
+  {{ printer_ip }}{% if !site_path.is_empty() %} &middot; {% for l in site_path %}{% if !loop.first %} &rsaquo; {% endif %}<a href="{{ l.url }}">{{ l.name }}</a>{% endfor %}{% endif %}{% if !printer_location.is_empty() %} &middot; {{ printer_location }}{% endif %}
   {% if let Some(by) = added_by_username %} &middot; added by {{ by }}{% endif %}
 </p>
 

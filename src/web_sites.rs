@@ -17,8 +17,9 @@ use serde::Deserialize;
 
 use crate::db::DbError;
 use crate::discover;
+use crate::folders::{self, PrinterGroup};
 use crate::models::{DiscoveredPrinter, Printer, PrinterInput, Site, SiteInput, User};
-use crate::web::{current_user, fmt_ts, log_admin_action, require_manager, require_printer_editor, AppState, PrinterRow};
+use crate::web::{current_user, fmt_ts, log_admin_action, require_manager, require_printer_editor, AppState};
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -64,7 +65,7 @@ fn progress(state: &AppState, site_id: i64) -> Option<String> {
 struct SiteRow {
     id: i64,
     name: String,
-    subnets: String,
+    subnets: Vec<String>,
     scan_enabled: bool,
     scanning: Option<String>,
     last_scan: String,
@@ -99,7 +100,7 @@ async fn sites_get(State(state): State<AppState>, jar: SignedCookieJar) -> Respo
                 found: found.len(),
                 id: site.id,
                 name: site.name,
-                subnets: site.subnets,
+                subnets: discover::describe_subnets(&site.subnets),
                 scan_enabled: site.scan_enabled,
             });
         }
@@ -321,7 +322,7 @@ struct SiteTemplate {
     can_edit_printers: bool,
     id: i64,
     name: String,
-    subnets: String,
+    subnets: Vec<String>,
     scan_enabled: bool,
     slow_scan: bool,
     ipp_only: bool,
@@ -332,7 +333,9 @@ struct SiteTemplate {
     scanning: Option<String>,
     last_scan: Option<String>,
     last_result: String,
-    printers: Vec<PrinterRow>,
+    groups: Vec<PrinterGroup>,
+    printer_count: usize,
+    folder_error: Option<&'static str>,
     /// Printers on this site's subnets that have no site.
     unassigned: usize,
     found: Vec<FoundRow>,
@@ -344,6 +347,7 @@ struct SiteTemplate {
 struct SiteQuery {
     /// How many printers were just added.
     added: Option<i64>,
+    folder_error: Option<String>,
 }
 
 async fn site_get(State(state): State<AppState>, jar: SignedCookieJar, Path(id): Path<i64>, Query(q): Query<SiteQuery>) -> Response {
@@ -357,7 +361,7 @@ async fn site_get(State(state): State<AppState>, jar: SignedCookieJar, Path(id):
     };
     let page = async {
         let all = state.db.list_printers(true, None).await?;
-        let latest = state.db.latest_polls_by_printer().await?;
+        let groups = folders::site_groups(&state.db, id).await?;
         let monitored: HashMap<String, i64> = all.iter().map(|p| (p.ip_address.clone(), p.id)).collect();
         let mut found = state.db.list_discovered_printers(id).await?;
         found.sort_by_key(|f| (monitored.contains_key(&f.ip_address), f.ip_address.parse::<Ipv4Addr>().ok()));
@@ -378,10 +382,12 @@ async fn site_get(State(state): State<AppState>, jar: SignedCookieJar, Path(id):
             can_manage: user.role.is_manager(),
             can_edit_printers: user.role.can_edit_printers(),
             id,
-            printers: all.iter().filter(|p| p.site_id == Some(id)).map(|p| PrinterRow::new(p, latest.get(&p.id))).collect(),
+            printer_count: folders::count(&groups),
+            groups,
+            folder_error: folders::error_message(q.folder_error.as_deref()),
             unassigned: without_site(&all, &site).count(),
             name: site.name,
-            subnets: site.subnets,
+            subnets: discover::describe_subnets(&site.subnets),
             scan_enabled: site.scan_enabled,
             slow_scan: site.slow_scan,
             ipp_only: site.ipp_only,
@@ -545,6 +551,7 @@ fn new_printer(f: &DiscoveredPrinter, site: &Site) -> PrinterInput {
         hostname: String::new(),
         location: String::new(),
         site_id: Some(site.id),
+        folder_id: None,
         snmp_port: 161,
         snmp_disabled: false,
         ipp_enabled: f.protocol == "ipp",

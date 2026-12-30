@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% block head_title %}{{ name }} - Printer Monitor{% endblock %}
+{% block content %}
+
+<p>{% for l in parents %}{% if !loop.first %} &rsaquo; {% endif %}<a href="{{ l.url }}">{{ l.name }}</a>{% endfor %}</p>
+<h1>{{ name }}</h1>
+{% if let Some(e) = folder_error %}<ul class="errorlist"><li>{{ e }}</li></ul>{% endif %}
+
+{% if can_manage %}
+<div class="row-forms">
+  <form method="post" action="/folders/{{ id }}/folders">
+    <input type="text" name="name" maxlength="100" placeholder="Name, e.g. Floor 1" aria-label="Name of the new folder" required>
+    <button type="submit" class="btn">Add folder</button>
+  </form>
+  <form method="post" action="/folders/{{ id }}/rename">
+    <input type="text" name="name" maxlength="100" value="{{ name }}" aria-label="Name of this folder" required>
+    <button type="submit" class="btn secondary">Rename</button>
+  </form>
+  <form method="post" action="/folders/{{ id }}/delete" onsubmit="return confirm('Delete this folder? What\'s in it moves up a level.');">
+    <button type="submit" class="btn secondary">Delete folder</button>
+  </form>
+</div>
+{% endif %}
+
+<div class="section-title">Printers in this folder</div>
+<table>
+  <tr><th>Name</th><th>IP address</th><th>Location</th><th>Status</th><th>Last polled</th></tr>
+  {% include "_printer_groups.html" %}
+  {% if groups.len() == 1 && printer_count == 0 %}
+  <tr><td colspan="5" class="muted">None yet.{% if can_edit_printers %} Drag printers here in the list on the left, or choose this folder when adding or editing a printer.{% endif %}</td></tr>
+  {% endif %}
+</table>
+{% endblock %}

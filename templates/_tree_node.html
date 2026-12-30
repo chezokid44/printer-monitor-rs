@@ -1,0 +1,7 @@
+<details class="folder{% if !self.has_printers() %} empty{% endif %}{% if printers.is_empty() && children.is_empty() %} leaf{% endif %}" data-place="{{ id }}">
+  <summary><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5a2 2 0 0 1 2-2h4.6l2 2.5H19a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>{% if let Some(u) = url %}<a href="{{ u }}" draggable="false">{{ name }}</a>{% else %}{{ name }}{% endif %}</summary>
+  {% for c in children %}{{ c|safe }}{% endfor %}
+  {% for p in printers %}
+  <a class="item" href="/printers/{{ p.id }}" data-find="{{ p.name }} {{ p.ip_address }} {{ p.location }}" title="{{ p.ip_address }}"><span class="dot {{ p.status_label }}" role="img" aria-label="{% if p.status_label == "never" %}never polled{% else %}{{ p.status_label }}{% endif %}"></span>{{ p.name }}</a>
+  {% endfor %}
+</details>

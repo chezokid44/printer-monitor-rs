@@ -24,6 +24,7 @@ mod crypto;
 mod db;
 mod details;
 mod discover;
+mod folders;
 mod models;
 mod poll;
 mod protocols;

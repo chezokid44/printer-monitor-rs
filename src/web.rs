@@ -33,8 +33,9 @@ use crate::crypto;
 use crate::db::{Db, DbError, DELETED_PRINTER_RETENTION_DAYS};
 use crate::discover::SiteScans;
 use crate::details::{self, PrinterDetails};
+use crate::folders::{Link, Place, PlaceOption, Places, PrinterGroup, Printers};
 use crate::models::{
-    LogLevel, LogSource, NewLogEntry, PollResult, Printer, PrinterInput, Role, Site, SnmpCredentialProfile, SnmpVersionChoice, User,
+    LogLevel, LogSource, NewLogEntry, PollResult, Printer, PrinterInput, Role, SnmpCredentialProfile, SnmpVersionChoice, User,
 };
 use crate::poll::{self, PollingConfig};
 
@@ -62,7 +63,6 @@ pub fn build_router(state: AppState) -> Router {
         .route("/login", get(login_get).post(login_post))
         .route("/logout", post(logout_post))
         .route("/", get(dashboard))
-        .route("/tree", get(tree))
         .route("/static/chart-4.4.4.umd.js", get(chart_js))
         .route("/printers/add", get(add_printer_get).post(add_printer_post))
         .route("/printers/deleted", get(deleted_printers_get))
@@ -82,6 +82,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/logs/retention", post(logs_retention_post))
         .route("/logs/stream", get(logs_stream))
         .merge(crate::web_sites::routes())
+        .merge(crate::folders::routes())
         .with_state(state)
 }
 
@@ -244,8 +245,8 @@ async fn dashboard(State(state): State<AppState>, jar: SignedCookieJar) -> Respo
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, format!("database error: {e}")).into_response(),
     };
 
-    let sites = match db.list_sites().await {
-        Ok(s) => s,
+    let places = match Places::load(db).await {
+        Ok(p) => p,
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, format!("database error: {e}")).into_response(),
     };
 
@@ -330,7 +331,7 @@ async fn dashboard(State(state): State<AppState>, jar: SignedCookieJar) -> Respo
         offline,
         low_supply_threshold: LOW_SUPPLY_THRESHOLD,
         low_supplies: low_supply_rows,
-        groups: group_by_site(&printers, &latest, sites).into_iter().filter(|g| !g.printers.is_empty()).collect(),
+        groups: Printers::new(&places, &printers, &latest).all_groups(&places),
         has_uptime_data: !uptime_labels.is_empty(),
         has_supply_data: !lowest_supply_labels.is_empty(),
         uptime_labels_json: script_json(&uptime_labels),
@@ -364,7 +365,7 @@ struct PrinterReportTemplate {
     printer_name: String,
     printer_ip: String,
     printer_location: String,
-    site_name: Option<String>,
+    site_path: Vec<Link>,
     added_by_username: Option<String>,
     total_polls: i64,
     uptime_pct: Option<String>,
@@ -496,10 +497,8 @@ async fn printer_report(State(state): State<AppState>, jar: SignedCookieJar, Pat
     };
     let uptime_pct = if total_polls > 0 { Some(format!("{:.1}", 100.0 * online_polls as f64 / total_polls as f64)) } else { None };
 
-    let site_name = match printer.site_id {
-        Some(site_id) => db.get_site(site_id).await.ok().flatten().map(|s| s.name),
-        None => None,
-    };
+    let place = Place { site_id: printer.site_id, folder_id: printer.folder_id };
+    let site_path = Places::load(db).await.map(|p| p.path(place)).unwrap_or_default();
 
     let added_by_username = match printer.added_by_id {
         Some(uid) => db.get_user_by_id(uid).await.ok().flatten().map(|u| u.username),
@@ -550,7 +549,7 @@ async fn printer_report(State(state): State<AppState>, jar: SignedCookieJar, Pat
         printer_name: printer.name,
         printer_ip: printer.ip_address,
         printer_location: printer.location,
-        site_name,
+        site_path,
         added_by_username,
         total_polls,
         uptime_pct,
@@ -685,31 +684,6 @@ fn snmp_profile_rows(all: Vec<SnmpCredentialProfile>, selected_ids: &[i64]) -> V
         .collect()
 }
 
-struct SiteOption {
-    id: i64,
-    name: String,
-    selected: bool,
-}
-
-/// The printers under one site, or under none.
-struct PrinterGroup {
-    site: Option<(i64, String)>,
-    printers: Vec<PrinterRow>,
-}
-
-/// Printers by site, in the order of `sites`, then those without one.
-/// The last group is left out if it's empty.
-fn group_by_site(printers: &[Printer], latest: &HashMap<i64, PollResult>, sites: Vec<Site>) -> Vec<PrinterGroup> {
-    let rows = |site_id: Option<i64>| -> Vec<PrinterRow> {
-        printers.iter().filter(|p| p.site_id == site_id).map(|p| PrinterRow::new(p, latest.get(&p.id))).collect()
-    };
-    let mut groups: Vec<PrinterGroup> =
-        sites.into_iter().map(|s| PrinterGroup { printers: rows(Some(s.id)), site: Some((s.id, s.name)) }).collect();
-    groups.push(PrinterGroup { site: None, printers: rows(None) });
-    groups.retain(|g| g.site.is_some() || !g.printers.is_empty());
-    groups
-}
-
 impl PrinterRow {
     pub(crate) fn new(p: &Printer, latest: Option<&PollResult>) -> Self {
         let status_label = match latest {
@@ -729,48 +703,21 @@ impl PrinterRow {
     }
 }
 
-#[derive(Template)]
-#[template(path = "tree.html")]
-struct TreeTemplate {
-    groups: Vec<PrinterGroup>,
-}
-
-/// The sites and printers on the left of every page, for all roles. Only
-/// the list itself: base.html fetches it and puts it in the page.
-async fn tree(State(state): State<AppState>, jar: SignedCookieJar) -> Response {
-    if current_user(&state, &jar).await.is_none() {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
-    let load = async {
-        let printers = state.db.list_printers(true, None).await?;
-        let latest = state.db.latest_polls_by_printer().await?;
-        Ok::<_, crate::db::DbError>(TreeTemplate { groups: group_by_site(&printers, &latest, state.db.list_sites().await?) })
-    };
-    match load.await {
-        Ok(t) => t.into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, format!("database error: {e}")).into_response(),
-    }
-}
-
 /// The "Site" list on the printer forms.
-async fn site_options(db: &Db, selected: Option<i64>) -> Vec<SiteOption> {
-    let sites = db.list_sites().await.unwrap_or_default();
-    sites.into_iter().map(|s| SiteOption { selected: Some(s.id) == selected, id: s.id, name: s.name }).collect()
+async fn place_options(db: &Db, selected: Place) -> Vec<PlaceOption> {
+    Places::load(db).await.map(|p| p.options(selected)).unwrap_or_default()
 }
 
-/// The site chosen on a printer form. Blank means none.
-async fn parse_site_selection(db: &Db, fields: &HashMap<String, String>, errors: &mut Vec<String>) -> Option<i64> {
-    let raw = fields.get("site_id").map(|s| s.trim()).filter(|s| !s.is_empty())?;
-    let site = match raw.parse() {
-        Ok(id) => db.get_site(id).await,
-        Err(_) => Ok(None),
+/// The site or folder chosen on a printer form.
+async fn parse_place(db: &Db, fields: &HashMap<String, String>, errors: &mut Vec<String>) -> Place {
+    let chosen = match Places::load(db).await {
+        Ok(places) => places.parse(fields.get("site_id").map(String::as_str).unwrap_or_default()),
+        Err(e) => Err(format!("Could not check the site: {e}")),
     };
-    match site {
-        Ok(Some(site)) => return Some(site.id),
-        Ok(None) => errors.push("That site no longer exists. Choose another, or None.".to_string()),
-        Err(e) => errors.push(format!("Could not check the site: {e}")),
-    }
-    None
+    chosen.unwrap_or_else(|e| {
+        errors.push(e);
+        Place::default()
+    })
 }
 
 async fn load_snmp_profile_rows(db: &Db, selected_ids: &[i64]) -> Vec<SnmpProfileRow> {
@@ -811,7 +758,7 @@ struct AddPrinterTemplate {
     can_edit_printers: bool,
     errors: Vec<String>,
     snmp_profile_rows: Vec<SnmpProfileRow>,
-    sites: Vec<SiteOption>,
+    sites: Vec<PlaceOption>,
     name: String,
     ip_address: String,
     hostname: String,
@@ -852,8 +799,16 @@ pub(crate) async fn require_printer_editor(state: &AppState, jar: &SignedCookieJ
 
 #[derive(Deserialize)]
 struct AddPrinterQuery {
-    /// The site to select, when adding from a site in the tree.
-    site: Option<i64>,
+    /// The site or folder to select, when adding from the tree.
+    #[serde(default)]
+    site: String,
+}
+
+async fn add_here(db: &Db, site: &str) -> Vec<PlaceOption> {
+    match Places::load(db).await {
+        Ok(places) => places.options(places.parse(site).unwrap_or_default()),
+        Err(_) => Vec::new(),
+    }
 }
 
 async fn add_printer_get(State(state): State<AppState>, jar: SignedCookieJar, Query(q): Query<AddPrinterQuery>) -> Response {
@@ -868,7 +823,7 @@ async fn add_printer_get(State(state): State<AppState>, jar: SignedCookieJar, Qu
         can_edit_printers: true,
         errors: Vec::new(),
         snmp_profile_rows,
-        sites: site_options(&state.db, q.site).await,
+        sites: add_here(&state.db, &q.site).await,
         name: String::new(),
         ip_address: String::new(),
         hostname: String::new(),
@@ -915,7 +870,7 @@ async fn add_printer_post(State(state): State<AppState>, jar: SignedCookieJar, F
     }
 
     let snmp_profile_ids = parse_snmp_profile_selection(&fields);
-    let site_id = parse_site_selection(db, &fields, &mut errors).await;
+    let place = parse_place(db, &fields, &mut errors).await;
 
     let hostname = get("hostname");
     let location = get("location");
@@ -942,7 +897,8 @@ async fn add_printer_post(State(state): State<AppState>, jar: SignedCookieJar, F
             ip_address: ip_address.clone(),
             hostname: hostname.trim().to_string(),
             location: location.trim().to_string(),
-            site_id,
+            site_id: place.site_id,
+            folder_id: place.folder_id,
             snmp_port,
             ipp_enabled,
             ipp_port,
@@ -966,7 +922,7 @@ async fn add_printer_post(State(state): State<AppState>, jar: SignedCookieJar, F
         can_edit_printers: true,
         errors,
         snmp_profile_rows,
-        sites: site_options(db, site_id).await,
+        sites: place_options(db, place).await,
         name,
         ip_address,
         hostname,
@@ -1016,7 +972,7 @@ struct EditPrinterTemplate {
     printer_id: i64,
     printer_name: String,
     snmp_profile_rows: Vec<SnmpProfileRow>,
-    sites: Vec<SiteOption>,
+    sites: Vec<PlaceOption>,
     name: String,
     ip_address: String,
     hostname: String,
@@ -1064,7 +1020,7 @@ async fn edit_printer_get(State(state): State<AppState>, jar: SignedCookieJar, P
         printer_id: id,
         printer_name: printer.name.clone(),
         snmp_profile_rows,
-        sites: site_options(db, printer.site_id).await,
+        sites: place_options(db, Place { site_id: printer.site_id, folder_id: printer.folder_id }).await,
         name: printer.name,
         ip_address: printer.ip_address,
         hostname: printer.hostname,
@@ -1121,7 +1077,7 @@ async fn edit_printer_post(
     }
 
     let snmp_profile_ids = parse_snmp_profile_selection(&fields);
-    let site_id = parse_site_selection(db, &fields, &mut errors).await;
+    let place = parse_place(db, &fields, &mut errors).await;
 
     let hostname = get("hostname");
     let location = get("location");
@@ -1148,7 +1104,8 @@ async fn edit_printer_post(
             ip_address: ip_address.clone(),
             hostname: hostname.trim().to_string(),
             location: location.trim().to_string(),
-            site_id,
+            site_id: place.site_id,
+            folder_id: place.folder_id,
             snmp_port,
             ipp_enabled,
             ipp_port,
@@ -1175,7 +1132,7 @@ async fn edit_printer_post(
         printer_id: id,
         printer_name: existing_name,
         snmp_profile_rows,
-        sites: site_options(db, site_id).await,
+        sites: place_options(db, place).await,
         name,
         ip_address,
         hostname,
