@@ -996,19 +996,6 @@ impl Db {
         row.map(|r| self.row_to_poll_result(&r)).transpose()
     }
 
-    pub async fn printer_poll_counts(&self, printer_id: i64) -> Result<(i64, i64), DbError> {
-        let row = sqlx::query(
-            "SELECT COUNT(*) AS total, COUNT(CASE WHEN online = 1 THEN 1 END) AS online_count \
-             FROM poll_results WHERE printer_id = ?",
-        )
-        .bind(printer_id)
-        .fetch_one(&self.pool)
-        .await?;
-        let total = row.try_get::<i64, _>("total")?;
-        let online: Option<i64> = row.try_get("online_count")?;
-        Ok((total, online.unwrap_or(0)))
-    }
-
     /// `(polled_at, SupplyLevel)` pairs for every non-null supply reading on
     /// this printer -- the report page's per-supply trend
     /// chart is built by aligning these onto one shared timeline (done in

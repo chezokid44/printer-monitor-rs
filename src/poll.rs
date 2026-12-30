@@ -278,7 +278,20 @@ async fn poll_snmp(printer: &Printer, profile: &SnmpCredentialProfile, cfg: &Pol
 
     // hrPrinterStatus rows are indexed by the printer's hrDeviceIndex.
     let device = status_rows.first().and_then(|(oid, _)| oid.rsplit('.').next());
-    raw.insert("details".to_string(), json!(details::from_snmp(&mut client, device).await));
+    let mut found = details::from_snmp(&mut client, device, Some(&printer.ip_address)).await;
+    let system = |oid: &str| raw.get(oid).and_then(|v| v.as_str()).unwrap_or_default().trim().to_string();
+    if found.firmware.is_empty() {
+        found.firmware = details::firmware_from_description(&system(oids::SYS_DESCR)).unwrap_or_default();
+    }
+    found.hostname = system(oids::SYS_NAME);
+    found.status = status_code.clone();
+    found.snmp_version = match profile.version {
+        SnmpVersionChoice::V1 => "1",
+        SnmpVersionChoice::V2c => "2c",
+        SnmpVersionChoice::V3 => "3",
+    }
+    .to_string();
+    raw.insert("details".to_string(), json!(found));
 
     Ok(SnmpPollOutcome { raw: serde_json::Value::Object(raw), status_code, status_message, supplies })
 }

@@ -40,6 +40,14 @@ pub fn hr_device_status_name(code: i64) -> &'static str {
     }
 }
 
+// Network interfaces (IF-MIB) and which of them has an address (IP-MIB).
+pub const IF_PHYS_ADDRESS: &str = "1.3.6.1.2.1.2.2.1.6";
+pub const IP_ADDRESS_IF_INDEX: &str = "1.3.6.1.2.1.4.20.1.2";
+
+// ENTITY-MIB (RFC 6933), one row per physical part.
+pub const ENT_FIRMWARE_REV: &str = "1.3.6.1.2.1.47.1.1.1.1.9";
+pub const ENT_SOFTWARE_REV: &str = "1.3.6.1.2.1.47.1.1.1.1.10";
+
 // Printer MIB (RFC 3805) columns behind the report page's printer details.
 pub const PRT_GENERAL_TABLE: &str = "1.3.6.1.2.1.43.5.1.1";
 pub const PRT_SERIAL_NUMBER: &str = "1.3.6.1.2.1.43.5.1.1.17";
@@ -50,6 +58,10 @@ pub const PRT_INPUT_STATUS: &str = "1.3.6.1.2.1.43.8.2.1.11";
 pub const PRT_INPUT_MEDIA: &str = "1.3.6.1.2.1.43.8.2.1.12";
 pub const PRT_INPUT_NAME: &str = "1.3.6.1.2.1.43.8.2.1.13";
 pub const PRT_INPUT_DESCRIPTION: &str = "1.3.6.1.2.1.43.8.2.1.18";
+pub const PRT_MARKER_COUNTER_UNIT: &str = "1.3.6.1.2.1.43.10.2.1.3";
+pub const PRT_MARKER_LIFE_COUNT: &str = "1.3.6.1.2.1.43.10.2.1.4";
+pub const PRT_MARKER_PROCESS_COLORANTS: &str = "1.3.6.1.2.1.43.10.2.1.6";
+pub const PRT_MEDIA_PATH_TYPE: &str = "1.3.6.1.2.1.43.13.4.1.9";
 pub const PRT_CONSOLE_TEXT: &str = "1.3.6.1.2.1.43.16.5.1.2";
 pub const PRT_ALERT_SEVERITY: &str = "1.3.6.1.2.1.43.18.1.1.2";
 pub const PRT_ALERT_DESCRIPTION: &str = "1.3.6.1.2.1.43.18.1.1.8";

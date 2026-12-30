@@ -1,5 +1,5 @@
-//! What a printer says about itself -- make, model, serial number, uptime,
-//! current problems and paper trays -- read during a normal poll and stored
+//! What a printer says about itself -- make, model, serial number, firmware,
+//! page count, current problems, paper trays and so on -- read during a normal poll and stored
 //! with it (under `details` in the poll's raw SNMP/IPP JSON), then shown on
 //! the printer's report page.
 //!
@@ -8,7 +8,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::protocols::ipp::{AttributeGroup, IppValue};
+use crate::protocols::ipp::{self, AttributeGroup, IppValue};
 use crate::protocols::oids;
 use crate::protocols::snmp::{SnmpClient, SnmpError, SnmpValue};
 
@@ -22,6 +22,18 @@ pub struct PrinterDetails {
     /// Often includes the make, as most printers report them as one string.
     pub model: String,
     pub serial: String,
+    pub firmware: String,
+    /// The device as a whole, e.g. "running", and what the printer is doing,
+    /// e.g. "idle".
+    pub operational_state: String,
+    pub status: String,
+    pub color: Option<bool>,
+    pub duplex: Option<bool>,
+    pub hostname: String,
+    pub mac: String,
+    pub page_count: Option<i64>,
+    /// "1", "2c" or "3": what this was read over. Empty for IPP.
+    pub snmp_version: String,
     pub uptime_secs: Option<i64>,
     /// Text currently on the printer's own display.
     pub display: String,
@@ -75,13 +87,24 @@ impl PrinterDetails {
         } else if self.model.is_empty() {
             self.model = other.model;
         }
-        if self.serial.is_empty() {
-            self.serial = other.serial;
+        for (mine, theirs) in [
+            (&mut self.serial, other.serial),
+            (&mut self.firmware, other.firmware),
+            (&mut self.operational_state, other.operational_state),
+            (&mut self.status, other.status),
+            (&mut self.hostname, other.hostname),
+            (&mut self.mac, other.mac),
+            (&mut self.snmp_version, other.snmp_version),
+            (&mut self.display, other.display),
+        ] {
+            if mine.is_empty() {
+                *mine = theirs;
+            }
         }
+        self.color = self.color.or(other.color);
+        self.duplex = self.duplex.or(other.duplex);
+        self.page_count = self.page_count.or(other.page_count);
         self.uptime_secs = self.uptime_secs.or(other.uptime_secs);
-        if self.display.is_empty() {
-            self.display = other.display;
-        }
         if self.problems.is_empty() {
             self.problems = other.problems;
         }
@@ -136,12 +159,16 @@ fn cell<'a>(column: &'a [(String, SnmpValue)], row: &str) -> Option<&'a SnmpValu
     column.iter().find(|(r, _)| r == row).map(|(_, v)| v)
 }
 
-/// `device` is the printer's hrDeviceIndex, if known. Returns as much as
+/// `device` is the printer's hrDeviceIndex, if known. `ip` is its address;
+/// without it, only the more basic details are read. Returns as much as
 /// could be read.
-pub async fn from_snmp(client: &mut SnmpClient, device: Option<&str>) -> PrinterDetails {
+pub async fn from_snmp(client: &mut SnmpClient, device: Option<&str>, ip: Option<&str>) -> PrinterDetails {
     let mut details = PrinterDetails::default();
     // An error only means "stopped early"; keep what was read until then.
-    let _ = read_snmp(client, device, &mut details).await;
+    let basics = read_snmp(client, device, &mut details).await;
+    if let (Ok(()), Some(ip)) = (basics, ip) {
+        let _ = read_snmp_identity(client, device, ip, &mut details).await;
+    }
     details
 }
 
@@ -211,6 +238,84 @@ async fn read_snmp(client: &mut SnmpClient, device: Option<&str>, out: &mut Prin
     Ok(())
 }
 
+/// The less urgent rest: read last, so that a printer which stops answering
+/// halfway has already given its problems and trays.
+async fn read_snmp_identity(client: &mut SnmpClient, device: Option<&str>, ip: &str, out: &mut PrinterDetails) -> Result<(), SnmpError> {
+    let states = column(client, oids::HR_DEVICE_STATUS).await?;
+    if let Some(code) = device.and_then(|d| cell(&states, d)).and_then(|v| v.as_i64()) {
+        out.operational_state = oids::hr_device_status_name(code).to_string();
+    }
+
+    let counts = column(client, oids::PRT_MARKER_LIFE_COUNT).await?;
+    let units = column(client, oids::PRT_MARKER_COUNTER_UNIT).await?;
+    // Only if it counts pages: impressions, sheets, or it doesn't say.
+    out.page_count = counts
+        .iter()
+        .find(|(row, _)| matches!(cell(&units, row).and_then(|v| v.as_i64()), None | Some(7 | 8)))
+        .and_then(|(_, v)| v.as_i64());
+
+    let colorants = column(client, oids::PRT_MARKER_PROCESS_COLORANTS).await?;
+    out.color = colorants.iter().filter_map(|(_, v)| v.as_i64()).filter(|n| *n > 0).max().map(|n| n >= 3);
+
+    let paths = column(client, oids::PRT_MEDIA_PATH_TYPE).await?;
+    out.duplex = duplex(&paths.iter().filter_map(|(_, v)| v.as_i64()).collect::<Vec<_>>());
+
+    let interfaces = column(client, oids::IP_ADDRESS_IF_INDEX).await?;
+    let own = cell(&interfaces, ip).and_then(|v| v.as_i64()).map(|i| i.to_string());
+    let macs = column(client, oids::IF_PHYS_ADDRESS).await?;
+    let own_mac = own.and_then(|row| cell(&macs, &row)).and_then(|v| v.as_bytes()).and_then(mac_text);
+    out.mac = own_mac.or_else(|| macs.iter().find_map(|(_, v)| v.as_bytes().and_then(mac_text))).unwrap_or_default();
+
+    for oid in [oids::ENT_FIRMWARE_REV, oids::ENT_SOFTWARE_REV] {
+        if out.firmware.is_empty() {
+            out.firmware = column(client, oid).await?.iter().map(|(_, v)| text(v)).find(|s| !s.is_empty()).unwrap_or_default();
+        }
+    }
+    Ok(())
+}
+
+/// From the prtMediaPathType of each paper path. `None` if it isn't clear.
+fn duplex(path_types: &[i64]) -> Option<bool> {
+    if path_types.iter().any(|t| matches!(t, 3 | 4)) {
+        Some(true)
+    } else if !path_types.is_empty() && path_types.iter().all(|t| *t == 5) {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+fn mac_text(bytes: &[u8]) -> Option<String> {
+    let real = bytes.len() == 6 && bytes.iter().any(|b| *b != 0);
+    real.then(|| bytes.iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(":"))
+}
+
+/// There's no standard place for a printer's firmware version, but many put
+/// it in their sysDescr, e.g. "...; System Software 40.1.2, ESS 1.2.3".
+/// ESS is the controller, the part normally quoted as "the" version.
+pub fn firmware_from_description(description: &str) -> Option<String> {
+    let words: Vec<&str> = description.split(|c: char| c.is_whitespace() || ",;:=()".contains(c)).filter(|w| !w.is_empty()).collect();
+    for label in [
+        &["firmware", "version"][..],
+        &["firmware"],
+        &["fw"],
+        &["ess"],
+        &["controller"],
+        &["system", "software"],
+        &["software", "version"],
+        &["version"],
+    ] {
+        let found = words.windows(label.len() + 1).find(|w| {
+            let version = w[label.len()];
+            label.iter().zip(*w).all(|(l, word)| word.eq_ignore_ascii_case(l)) && version.contains(|c: char| c.is_ascii_digit())
+        });
+        if let Some(w) = found {
+            return Some(clean(w[label.len()]));
+        }
+    }
+    None
+}
+
 fn set_tray_name(tray: &mut Tray, value: &SnmpValue) {
     let name = text(value);
     if !name.is_empty() {
@@ -272,6 +377,10 @@ fn field(text: &str, separator: char, keys: &[&str]) -> Option<String> {
     })
 }
 
+fn number(flat: &AttributeGroup, name: &str) -> Option<i64> {
+    flat.get(name).and_then(|v| v.first()).and_then(|v| v.as_i64())
+}
+
 pub fn from_ipp(flat: &AttributeGroup) -> PrinterDetails {
     let one = |name: &str| ipp_texts(flat, name).into_iter().next().unwrap_or_default();
     let device_id = one("printer-device-id");
@@ -301,14 +410,28 @@ pub fn from_ipp(flat: &AttributeGroup) -> PrinterDetails {
         })
         .collect();
 
+    let sides = ipp_texts(flat, "sides-supported");
     PrinterDetails {
         make,
         model,
+        firmware: one("printer-firmware-string-version"),
+        status: number(flat, "printer-state").map(ipp::printer_state_name).unwrap_or_default().to_string(),
+        color: flat.get("color-supported").and_then(|v| v.first()).and_then(|v| match v {
+            IppValue::Boolean(b) => Some(*b),
+            _ => None,
+        }),
+        duplex: (!sides.is_empty()).then(|| sides.iter().any(|s| s.starts_with("two-sided"))),
+        page_count: number(flat, "printer-impressions-completed"),
         serial: field(&device_id, ':', &["SN", "SERN", "SERIALNUMBER"]).unwrap_or_else(|| one("printer-serial-number")),
-        uptime_secs: flat.get("printer-up-time").and_then(|v| v.first()).and_then(|v| v.as_i64()),
+        uptime_secs: number(flat, "printer-up-time"),
         display: one("printer-state-message"),
         problems,
         trays,
+        // Not available over IPP.
+        operational_state: String::new(),
+        hostname: String::new(),
+        mac: String::new(),
+        snmp_version: String::new(),
     }
 }
 
@@ -368,6 +491,33 @@ mod tests {
         flat.remove("printer-device-id");
         let d = from_ipp(&flat);
         assert_eq!((d.make.as_str(), d.model.as_str()), ("", "Acme Laser 9"));
+    }
+
+    #[test]
+    fn firmware_is_found_in_common_descriptions() {
+        for (description, version) in [
+            ("Acme V7 Color MFP; System Software 40.1.2, ESS 1.2.3", Some("1.2.3")),
+            ("Acme V7 Color MFP; System 40.1.2, Controller 1.2.3", Some("1.2.3")),
+            ("Acme C4 MFP; Net 51.53,ESS 1.53.1,IOT 05.09.00", Some("1.53.1")),
+            ("Acme MS810 version NH.DN.P210 kernel 3.0.0", Some("NH.DN.P210")),
+            ("Laser, Firmware Version: 2.1;", Some("2.1")),
+            ("ACME ETHERNET MULTI-ENVIRONMENT,ROM none,JD153", None),
+            ("Business class printer, any version", None),
+            ("", None),
+        ] {
+            assert_eq!(firmware_from_description(description).as_deref(), version, "{description}");
+        }
+    }
+
+    #[test]
+    fn duplex_and_mac_are_only_given_when_known() {
+        assert_eq!(duplex(&[5, 3]), Some(true));
+        assert_eq!(duplex(&[5, 5]), Some(false));
+        assert_eq!(duplex(&[5, 2]), None);
+        assert_eq!(duplex(&[]), None);
+        assert_eq!(mac_text(&[0, 0, 0x5e, 0, 0x53, 0xaf]).as_deref(), Some("00:00:5E:00:53:AF"));
+        assert_eq!(mac_text(&[0; 6]), None);
+        assert_eq!(mac_text(b""), None);
     }
 
     #[test]

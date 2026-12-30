@@ -203,7 +203,7 @@ async fn probe_snmp(ip: Ipv4Addr, profile: &SnmpCredentialProfile) -> Option<Fou
     }
     let status = client.walk(oids::HR_PRINTER_STATUS, 1, 1).await.unwrap_or_default();
     let device = status.first().and_then(|(oid, _)| oid.rsplit('.').next());
-    let details = details::from_snmp(&mut client, device).await;
+    let details = details::from_snmp(&mut client, device, None).await;
     Some(found(ip, None, details))
 }
 

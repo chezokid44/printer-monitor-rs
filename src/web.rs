@@ -367,9 +367,10 @@ struct PrinterReportTemplate {
     printer_location: String,
     site_path: Vec<Link>,
     added_by_username: Option<String>,
-    total_polls: i64,
-    uptime_pct: Option<String>,
+    /// "online" or "offline" at the latest poll; empty if there hasn't been one.
+    status_label: &'static str,
     printer_id: i64,
+    /// Empty unless the user is a manager.
     polls: Vec<PollRow>,
     has_chart_data: bool,
     chart_data_json: String,
@@ -383,16 +384,25 @@ struct PrinterReportTemplate {
     details: Option<DetailsView>,
 }
 
-/// The collapsed "Printer details" section.
+/// The "Printer information" and "Toner and paper" sections.
 struct DetailsView {
     /// When these were read -- not necessarily the latest poll, if that failed.
     as_of: String,
     make: String,
     model: String,
     serial: String,
-    uptime: String,
+    firmware: String,
     display: String,
+    operational_state: String,
+    status: String,
     problems: Vec<String>,
+    color: &'static str,
+    duplex: &'static str,
+    uptime: String,
+    hostname: String,
+    mac: String,
+    page_count: String,
+    snmp_version: String,
     supplies: Vec<SupplyView>,
     trays: Vec<TrayView>,
 }
@@ -411,6 +421,19 @@ struct TrayView {
     fault: bool,
 }
 
+fn capitalize(s: &str) -> String {
+    let mut chars = s.chars();
+    chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default()
+}
+
+fn yes_no(value: Option<bool>) -> &'static str {
+    match value {
+        Some(true) => "Yes",
+        Some(false) => "No",
+        None => "",
+    }
+}
+
 async fn load_details(db: &Db, printer_id: i64) -> Result<Option<DetailsView>, DbError> {
     let Some(poll) = db.last_answered_poll(printer_id).await? else { return Ok(None) };
     let d = PrinterDetails::from_raw(poll.raw_snmp.as_ref()).or(PrinterDetails::from_raw(poll.raw_ipp.as_ref()));
@@ -420,6 +443,20 @@ async fn load_details(db: &Db, printer_id: i64) -> Result<Option<DetailsView>, D
         make: d.make,
         model: d.model,
         serial: d.serial,
+        firmware: d.firmware,
+        operational_state: capitalize(&d.operational_state),
+        status: capitalize(&d.status),
+        color: yes_no(d.color),
+        duplex: yes_no(d.duplex),
+        hostname: d.hostname,
+        mac: d.mac,
+        page_count: d.page_count.map(|n| n.to_string()).unwrap_or_default(),
+        snmp_version: match (d.snmp_version.as_str(), poll.snmp_success) {
+            // Polls from before 0.3.5 don't say which version they used.
+            ("", true) => "Not reported".to_string(),
+            ("", false) => "Not used (read over IPP)".to_string(),
+            (version, _) => version.to_string(),
+        },
         uptime: d.uptime_secs.map(details::uptime_text).unwrap_or_default(),
         display: d.display,
         problems: d.problems,
@@ -491,11 +528,17 @@ async fn printer_report(State(state): State<AppState>, jar: SignedCookieJar, Pat
         Ok(v) => v,
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, format!("database error: {e}")).into_response(),
     };
-    let (total_polls, online_polls) = match db.printer_poll_counts(id).await {
-        Ok(v) => v,
-        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, format!("database error: {e}")).into_response(),
+    let latest = polls.first();
+    let scan_notice = match (q.scan.as_str(), latest) {
+        ("done", Some(p)) if !p.online => Some("Scan finished: the printer is offline."),
+        ("done", Some(p)) if !p.snmp_success && !p.ipp_success => {
+            Some("Scan finished: the printer is online, but gave no information over SNMP or IPP.")
+        }
+        ("done", _) => Some("Scan finished."),
+        ("busy", _) => Some("A scan of this printer is already running. Refresh in a few seconds to see the result."),
+        _ => None,
     };
-    let uptime_pct = if total_polls > 0 { Some(format!("{:.1}", 100.0 * online_polls as f64 / total_polls as f64)) } else { None };
+    let status_label = latest.map(|p| if p.online { "online" } else { "offline" }).unwrap_or_default();
 
     let place = Place { site_id: printer.site_id, folder_id: printer.folder_id };
     let site_path = Places::load(db).await.map(|p| p.path(place)).unwrap_or_default();
@@ -532,6 +575,7 @@ async fn printer_report(State(state): State<AppState>, jar: SignedCookieJar, Pat
 
     let poll_rows: Vec<PollRow> = polls
         .iter()
+        .filter(|_| user.role.is_manager())
         .map(|p| PollRow {
             polled_at: fmt_ts(&p.polled_at),
             online: p.online,
@@ -551,8 +595,7 @@ async fn printer_report(State(state): State<AppState>, jar: SignedCookieJar, Pat
         printer_location: printer.location,
         site_path,
         added_by_username,
-        total_polls,
-        uptime_pct,
+        status_label,
         printer_id: id,
         polls: poll_rows,
         has_chart_data: !timestamps.is_empty(),
@@ -561,11 +604,7 @@ async fn printer_report(State(state): State<AppState>, jar: SignedCookieJar, Pat
         deleted_at_display,
         purge_at_display,
         details,
-        scan_notice: match q.scan.as_str() {
-            "done" => Some("Scan finished. The newest entry under Recent polls shows the result."),
-            "busy" => Some("A scan of this printer is already running. Refresh in a few seconds to see the result."),
-            _ => None,
-        },
+        scan_notice,
     }
     .into_response()
 }
