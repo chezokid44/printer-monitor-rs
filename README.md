@@ -259,11 +259,14 @@ the site's page; tick the ones to monitor, or add them all. They're listed under
 
 ## Printer details
 
-Each printer's report page has a **Printer details** section, collapsed until clicked: make, model,
-serial number, uptime, the text on the printer's display, current errors and alerts, toner/supply
-levels and paper trays. It's read during normal scans (SNMP first, with IPP filling any gaps) and
-shows the last scan the printer answered, with its time. Printers differ in what they report; missing
-values say "Not reported".
+Each printer's report page shows, to all roles, what the printer says about itself: serial number,
+firmware, console message, state, errors and alerts, model, colour and duplex, uptime, hostname, MAC
+address, lifetime page count, the SNMP version used, toner/supply levels and paper trays. It's read during
+normal scans (SNMP first, with IPP filling any gaps) and shows the last scan the printer answered, with its
+time. Printers differ in what they report; missing values say "Not reported". There's no standard place for
+the firmware version, so it's taken from the ENTITY-MIB, or else from the printer's description text.
+
+The supply level history is collapsed until clicked. So are the recent polls, which only managers see.
 
 ## Live SNMP/IPP logs + retention
 

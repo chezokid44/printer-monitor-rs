@@ -58,19 +58,6 @@
 
 <script>
 (function() {
-  // Draws a graph the first time its panel is opened (it has no size until
-  // then), and remembers in this browser which panels were left open.
-  function panel(id, draw) {
-    const el = document.getElementById(id);
-    const key = 'open-' + id;
-    let drawn = false;
-    el.addEventListener('toggle', () => {
-      try { localStorage.setItem(key, el.open ? '1' : '0'); } catch (e) { /* storage blocked: just don't remember */ }
-      if (el.open && !drawn) { drawn = true; draw(); }
-    });
-    try { el.open = localStorage.getItem(key) === '1'; } catch (e) { /* stays closed */ }
-  }
-
   const uptimeLabels = JSON.parse(document.getElementById('uptime-labels').textContent);
   const uptimeValues = JSON.parse(document.getElementById('uptime-values').textContent);
   const uptimeCanvas = document.getElementById('uptimeChart');
