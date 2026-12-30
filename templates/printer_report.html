@@ -124,7 +124,7 @@
   {% endif %}
 </table>
 
-<script id="chart-data" type="application/json">{{ chart_data_json }}</script>
+<script id="chart-data" type="application/json">{{ chart_data_json|safe }}</script>
 <script>
 (function() {
   const chartData = JSON.parse(document.getElementById('chart-data').textContent);
