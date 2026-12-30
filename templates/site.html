@@ -5,7 +5,7 @@
 <p>{% if can_manage %}<a href="/sites">&larr; Back to sites</a>{% else %}<a href="/">&larr; Back to dashboard</a>{% endif %}</p>
 <h1>{{ name }}</h1>
 {% if can_manage %}
-<p class="muted">{{ subnets }}</p>
+<p class="muted">{% for s in subnets %}{% if !loop.first %}<br>{% endif %}{{ s }}{% endfor %}</p>
 {% if let Some(n) = added %}<p><strong>{{ n }} printer(s) added.</strong></p>{% endif %}
 
 {% if let Some(p) = scanning %}
@@ -34,20 +34,27 @@
     <button type="submit" class="btn secondary">Turn scans {% if scan_enabled %}off{% else %}on{% endif %}</button>
   </form>
   <a class="btn secondary" href="/sites/{{ id }}/edit">Edit site</a>
-  <form method="post" action="/sites/{{ id }}/delete" style="display:inline;" onsubmit="return confirm('Delete this site? Its printers stay, with no site.');">
+  <form method="post" action="/sites/{{ id }}/delete" style="display:inline;" onsubmit="return confirm('Delete this site? Its folders go too, but its printers stay, with no site.');">
     <button type="submit" class="btn secondary">Delete site</button>
   </form>
 </div>
 
 {% endif %}
-<div class="section-title">Printers at this site ({{ printers.len() }})</div>
+<div class="section-title">Printers at this site ({{ printer_count }})</div>
+{% if let Some(e) = folder_error %}<ul class="errorlist" style="margin-bottom:0.75rem;"><li>{{ e }}</li></ul>{% endif %}
+{% if can_manage %}
+<div class="row-forms">
+  <form method="post" action="/sites/{{ id }}/folders">
+    <input type="text" name="name" maxlength="100" placeholder="Name, e.g. Floor 1" aria-label="Name of the new folder" required>
+    <button type="submit" class="btn">Add folder</button>
+  </form>
+</div>
+{% endif %}
 <table>
   <tr><th>Name</th><th>IP address</th><th>Location</th><th>Status</th><th>Last polled</th></tr>
-  {% for p in printers %}
-  {% include "_printer_row.html" %}
-  {% endfor %}
-  {% if printers.is_empty() %}
-  <tr><td colspan="5" class="muted">None yet.{% if can_edit_printers %} Choose this site when adding or editing a printer{% if can_manage %}, or add them from the list below{% endif %}.{% endif %}</td></tr>
+  {% include "_printer_groups.html" %}
+  {% if groups.len() == 1 && printer_count == 0 %}
+  <tr><td colspan="5" class="muted">None yet.{% if can_edit_printers %} Drag printers here in the list on the left, or choose this site when adding or editing a printer{% if can_manage %}. You can also add them from the list below{% endif %}.{% endif %}</td></tr>
   {% endif %}
 </table>
 {% if can_manage %}

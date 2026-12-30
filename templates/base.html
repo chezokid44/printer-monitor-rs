@@ -33,12 +33,16 @@
   .side .folder summary { cursor: pointer; list-style: none; }
   .side .folder summary::-webkit-details-marker { display: none; }
   .side .folder summary::before { content: '\25B8'; display: inline-block; width: 1rem; color: #64748b; }
-  .side .folder[open] summary::before { content: '\25BE'; }
+  .side .folder[open] > summary::before { content: '\25BE'; }
   .side .folder svg { width: 1.15rem; height: 1.15rem; vertical-align: -0.2rem; margin-right: 0.35rem; fill: #d99a16; }
-  .side .folder.empty svg { opacity: 0.45; }
-  .side .folder.empty summary::before { visibility: hidden; }
+  .side .folder.empty > summary svg { opacity: 0.45; }
+  .side .folder.leaf > summary::before { visibility: hidden; }
   .side .item.current, .side summary:has(.current) { background: #dbeafe; font-weight: 600; }
+  .side .folder .folder { margin-left: 1.1rem; }
+  .side summary.drop { outline: 2px solid #2563eb; outline-offset: -2px; }
   .side [hidden] { display: none; }
+  .row-forms { display: flex; flex-wrap: wrap; gap: 0.6rem 1.25rem; margin: 0.75rem 0 1rem; }
+  .row-forms input { padding: 0.45rem 0.6rem; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 0.92rem; }
   .dot { display: inline-block; width: 0.6rem; height: 0.6rem; border-radius: 50%; margin-right: 0.5rem; background: #9ca3af; }
   .dot.online { background: #16a34a; }
   .dot.offline { background: #dc2626; }
@@ -127,33 +131,43 @@
   const tree = document.getElementById('tree');
   const store = (s, k, v) => { try { if (v === undefined) return s.getItem(k); s.setItem(k, v); } catch (e) { return null; } };
   const find = document.getElementById('tree-find');
+  const canEdit = side.dataset.edit === 'true', canManage = side.dataset.manage === 'true';
   const opened = () => new Set((store(localStorage, 'open-folders') || '').split(',').filter(Boolean));
   if (matchMedia('(max-width: 900px)').matches) side.querySelector('details').open = false;
+
+  const keepOpen = place => store(localStorage, 'open-folders', [...opened().add(place)].join(','));
 
   // Which folders are open, and what's hidden while searching.
   function arrange() {
     const open = opened(), text = find.value.trim().toLowerCase();
-    const folders = tree.querySelectorAll('.folder');
-    folders.forEach(f => {
-      const all = !text || f.querySelector('summary').textContent.toLowerCase().includes(text);
-      let matches = 0;
-      f.querySelectorAll('.item').forEach(p => {
-        const match = p.dataset.find.toLowerCase().includes(text);
+    const top = tree.querySelectorAll(':scope > .folder');
+    // `all`: everything in it is shown, as the folder's own name matches.
+    // Returns whether the folder or anything in it matches.
+    function visit(f, all) {
+      const own = !!text && f.querySelector(':scope > summary').textContent.toLowerCase().includes(text);
+      all = all || own || !text;
+      let inside = false;
+      f.querySelectorAll(':scope > .folder').forEach(c => { if (visit(c, all)) inside = true; });
+      f.querySelectorAll(':scope > .item').forEach(p => {
+        const match = !!text && p.dataset.find.toLowerCase().includes(text);
         p.hidden = !all && !match;
-        if (match) matches++;
+        if (match) inside = true;
       });
-      f.hidden = !all && !matches;
-      f.open = text ? matches > 0 : open.has(f.dataset.id) || folders.length === 1 || !!f.querySelector('.current');
-    });
+      f.hidden = !all && !inside;
+      f.open = text ? inside : open.has(f.dataset.place) || top.length === 1 && f === top[0] || !!f.querySelector('.current');
+      return own || inside;
+    }
+    top.forEach(f => visit(f, false));
   }
   function show(html) {
     tree.innerHTML = html;
-    const path = location.pathname.match(/^\/(printers|sites)\/\d+/);
+    const path = location.pathname.match(/^\/(printers|sites|folders)\/\d+/);
     const here = tree.querySelector('a[href="' + (path ? path[0] : location.pathname) + '"]');
     if (here) {
       here.classList.add('current');
       here.setAttribute('aria-current', 'page');
     }
+    if (canEdit) tree.querySelectorAll('.folder .item').forEach(p => { p.draggable = true; });
     arrange();
   }
   find.addEventListener('input', arrange);
@@ -163,12 +177,11 @@
     // Clicking the arrow opens or closes the folder; clicking the name also
     // goes to the site's page, so only ever opens it.
     const open = opened(), folder = summary.parentElement;
-    if (folder.open && !e.target.closest('a')) open.delete(folder.dataset.id); else open.add(folder.dataset.id);
+    if (folder.open && !e.target.closest('a')) open.delete(folder.dataset.place); else open.add(folder.dataset.place);
     store(localStorage, 'open-folders', [...open].join(','));
   });
   // The menu for right-clicking a site or printer, and for "+ New". It only
   // offers what the user's role allows; the server checks that as well.
-  const canEdit = side.dataset.edit === 'true', canManage = side.dataset.manage === 'true';
   let menu = null, cameFrom = null;
   const go = url => () => { location.href = url; };
   const post = (url, question) => () => {
@@ -176,6 +189,19 @@
     const form = document.createElement('form');
     form.method = 'post';
     form.action = url;
+    document.body.append(form);
+    form.submit();
+  };
+  const postName = (url, question, value) => () => {
+    const name = prompt(question, value || '');
+    if (name === null) return;
+    const form = document.createElement('form'), input = document.createElement('input');
+    form.method = 'post';
+    form.action = url;
+    input.type = 'hidden';
+    input.name = 'name';
+    input.value = name;
+    form.append(input);
     document.body.append(form);
     form.submit();
   };
@@ -232,12 +258,23 @@
       ]);
     } else if (folder && folder.querySelector('a')) {
       const url = folder.querySelector('a').getAttribute('href'), name = folder.textContent.trim();
-      openMenu(x, y, name, [
+      const place = folder.parentElement.dataset.place;
+      const add = canEdit && ['Add printer here', go('/printers/add?site=' + encodeURIComponent(place))];
+      const askFolder = postName(url + '/folders', 'Name of the new folder in ' + name + ', such as Floor 1:');
+      const addFolder = canManage && ['Add folder', () => { keepOpen(place); askFolder(); }];
+      openMenu(x, y, name, url.startsWith('/folders/') ? [
         ['Open', go(url)],
-        canEdit && ['Add printer here', go('/printers/add?site=' + folder.parentElement.dataset.id)],
+        add,
+        addFolder,
+        canManage && ['Rename folder', postName(url + '/rename', 'New name:', name)],
+        canManage && ['Delete folder', post(url + '/delete', 'Delete the folder ' + name + '? What\'s in it moves up a level.')],
+      ] : [
+        ['Open', go(url)],
+        add,
+        addFolder,
         canManage && ['Scan subnets now', post(url + '/scan')],
         canManage && ['Edit site', go(url + '/edit')],
-        canManage && ['Delete site', post(url + '/delete', 'Delete the site ' + name + '? Its printers stay, with no site.')],
+        canManage && ['Delete site', post(url + '/delete', 'Delete the site ' + name + '? Its folders go too, but its printers stay, with no site.')],
         canManage && ['Add another site', go('/sites/add')],
       ]);
     } else if (canEdit) {
@@ -267,19 +304,60 @@
     e.preventDefault();
   });
 
-  const saved = store(sessionStorage, 'tree');
-  if (saved) {
-    show(saved);
+  // Dragging a printer onto a site or folder moves it there.
+  let dragged = null;
+  const target = e => dragged && e.target.closest('.folder > summary');
+  const unmark = () => tree.querySelectorAll('.drop').forEach(d => d.classList.remove('drop'));
+  tree.addEventListener('dragstart', e => {
+    dragged = canEdit ? e.target.closest('.folder .item') : null;
+    if (dragged) e.dataTransfer.effectAllowed = 'move';
+  });
+  tree.addEventListener('dragover', e => {
+    const summary = target(e);
+    unmark();
+    if (!summary) return;
+    e.preventDefault();
+    summary.classList.add('drop');
+  });
+  tree.addEventListener('dragend', () => { dragged = null; unmark(); });
+  tree.addEventListener('drop', async e => {
+    const summary = target(e);
+    if (!summary) return;
+    e.preventDefault();
+    const url = dragged.getAttribute('href') + '/move', folder = summary.parentElement;
+    if (dragged.parentElement === folder) return;
+    const place = folder.dataset.place;
+    let problem = null;
+    try {
+      const r = await fetch(url, { method: 'POST', body: new URLSearchParams({ place: place === '0' ? '' : place }) });
+      if (r.status !== 204) problem = r.status === 400 || r.status === 404 ? await r.text() : 'The printer could not be moved.';
+    } catch (err) {
+      problem = 'The printer could not be moved: no answer from the server.';
+    }
+    if (problem) alert(problem);
+    keepOpen(place);
+    // Show the move on the page too, unless a form is being filled in.
+    if (!problem && !document.querySelector('form.plain')) location.reload(); else refresh();
+  });
+
+  let shown = store(sessionStorage, 'tree');
+  function refresh() {
+    fetch('/tree').then(r => r.ok ? r.text() : null).then(html => {
+      // Not under someone's mouse while they're dragging.
+      if (html === null || html === shown || dragged) return;
+      shown = html;
+      store(sessionStorage, 'tree', html);
+      const top = side.scrollTop;
+      show(html);
+      side.scrollTop = top;
+    }).catch(() => { /* keep what's there */ });
+  }
+  if (shown) {
+    show(shown);
     side.scrollTop = Number(store(sessionStorage, 'tree-scroll')) || 0;
   }
   addEventListener('pagehide', () => { store(sessionStorage, 'tree-scroll', side.scrollTop); });
-  fetch('/tree').then(r => r.ok ? r.text() : null).then(html => {
-    if (html === null || html === saved) return;
-    store(sessionStorage, 'tree', html);
-    const top = side.scrollTop;
-    show(html);
-    side.scrollTop = top;
-  }).catch(() => { /* keep what's there */ });
+  refresh();
 })();
 </script>
 {% else %}

@@ -15,11 +15,11 @@
   <p>
     <label for="id_name">Name</label>
     <input type="text" id="id_name" name="name" value="{{ name }}" maxlength="150" required autofocus>
-    <span class="muted">Printers added from this site get this as their location.</span>
+    <span class="muted">Printers added from this site are listed under this name.</span>
   </p>
   <p>
-    <label for="id_subnets">Subnets</label>
-    <textarea id="id_subnets" name="subnets" rows="4" maxlength="1000" placeholder="192.168.1.0/24" required>{{ subnets }}</textarea>
+    <label for="id_subnets">Subnets or IP ranges</label>
+    <textarea id="id_subnets" name="subnets" rows="4" maxlength="1000" placeholder="192.168.1.0/24&#10;192.168.2.10-192.168.2.50" required>{{ subnets }}</textarea>
     <span class="muted">One per line, or separated by commas. Private networks only, up to {{ max_addresses }} addresses per site.</span>
   </p>
   <p>

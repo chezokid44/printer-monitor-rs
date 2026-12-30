@@ -1,9 +1,2 @@
 <a class="item" href="/">Dashboard</a>
-{% for g in groups %}
-<details class="folder{% if g.printers.is_empty() %} empty{% endif %}" data-id="{% if let Some((site_id, _)) = g.site %}{{ site_id }}{% else %}0{% endif %}">
-  <summary><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5a2 2 0 0 1 2-2h4.6l2 2.5H19a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>{% if let Some((site_id, site_name)) = g.site %}<a href="/sites/{{ site_id }}">{{ site_name }}</a>{% else if groups.len() > 1 %}No site{% else %}Printers{% endif %}</summary>
-  {% for p in g.printers %}
-  <a class="item" href="/printers/{{ p.id }}" data-find="{{ p.name }} {{ p.ip_address }} {{ p.location }}" title="{{ p.ip_address }}"><span class="dot {{ p.status_label }}" role="img" aria-label="{% if p.status_label == "never" %}never polled{% else %}{{ p.status_label }}{% endif %}"></span>{{ p.name }}</a>
-  {% endfor %}
-</details>
-{% endfor %}
+{% for n in nodes %}{{ n|safe }}{% endfor %}

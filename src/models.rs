@@ -195,8 +195,9 @@ pub struct Printer {
     pub ip_address: String,
     pub hostname: String,
     pub location: String,
-    /// The site it's listed under, if any.
+    /// The site it's listed under, if any, and the folder in that site.
     pub site_id: Option<i64>,
+    pub folder_id: Option<i64>,
     pub snmp_port: i32,
     /// Never use SNMP, not even with the default community.
     pub snmp_disabled: bool,
@@ -250,8 +251,9 @@ pub struct PrinterInput {
     pub ip_address: String,
     pub hostname: String,
     pub location: String,
-    /// The site it's listed under, if any.
+    /// The site it's listed under, if any, and the folder in that site.
     pub site_id: Option<i64>,
+    pub folder_id: Option<i64>,
     pub snmp_port: i32,
     /// Never use SNMP, not even with the default community.
     pub snmp_disabled: bool,
@@ -378,6 +380,16 @@ pub struct SupplyLevel {
 // ---------------------------------------------------------------------
 // Sites -- see src/discover.rs
 // ---------------------------------------------------------------------
+
+/// A folder in a site, such as a building or a floor.
+#[derive(Debug, Clone)]
+pub struct Folder {
+    pub id: i64,
+    pub site_id: i64,
+    /// The folder it's in, or `None` at the site's top level.
+    pub parent_id: Option<i64>,
+    pub name: String,
+}
 
 #[derive(Debug, Clone)]
 pub struct Site {
