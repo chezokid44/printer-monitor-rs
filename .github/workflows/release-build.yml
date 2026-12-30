@@ -1,0 +1,83 @@
+name: Release build
+
+# Builds the Windows and Linux zips and their checksums when a pull request
+# for a new version is approved, and again from main's code when it's merged
+# (GitHub doesn't let you approve your own pull request). "New version" means
+# the version in Cargo.toml has no v<version> tag yet. Can also be started by
+# hand from the Actions tab, for any version.
+#
+# The files are attached to the run as an artifact. Nothing is published.
+on:
+  pull_request_review:
+    types: [submitted]
+  pull_request:
+    types: [closed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-build-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  # Not cancelled: a plain review comment must not stop a running build.
+  cancel-in-progress: false
+
+jobs:
+  build:
+    # Anyone can approve a pull request on a public repository; only count
+    # approvals from people with a role in this one.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'pull_request' && github.event.pull_request.merged) ||
+      (github.event_name == 'pull_request_review' &&
+       github.event.review.state == 'approved' &&
+       github.event.pull_request.state == 'open' &&
+       github.event.pull_request.base.ref == 'main' &&
+       contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.review.author_association))
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # Merged: exactly what landed on main. Otherwise the default, which
+          # for an approval is the pull request merged into main.
+          ref: ${{ github.event.pull_request.merged && github.event.pull_request.merge_commit_sha || github.sha }}
+          persist-credentials: false
+
+      - name: Check for a new version
+        id: version
+        run: |
+          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
+          tag="$(git ls-remote --tags "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "refs/tags/v$version")"
+          if [[ -n "$tag" && "$GITHUB_EVENT_NAME" != workflow_dispatch ]]; then
+            echo "Version $version is already released, so there is nothing to build." | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "build=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Install build tools
+        if: steps.version.outputs.build == 'true'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy musl-tools gcc-mingw-w64-x86-64 zip
+          rustup target add x86_64-unknown-linux-musl x86_64-pc-windows-gnu
+
+      - name: Run tests
+        if: steps.version.outputs.build == 'true'
+        run: cargo test --locked
+
+      - name: Build zips and checksums
+        if: steps.version.outputs.build == 'true'
+        run: |
+          ./packaging/build-release.sh
+          { echo '```'; cat dist/SHA256SUMS.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v7
+        if: steps.version.outputs.build == 'true'
+        with:
+          name: printer-monitor-${{ steps.version.outputs.version }}
+          path: dist/*
+          if-no-files-found: error

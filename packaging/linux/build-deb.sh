@@ -10,12 +10,12 @@
 # Needs dpkg-deb (part of dpkg -- already on every Debian/Ubuntu system).
 set -euo pipefail
 
-VERSION="${1:-0.2.0}"
 ARCH="$(dpkg --print-architecture 2>/dev/null || echo amd64)"
 PKG_NAME="printer-monitor"
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT_DIR"
+VERSION="${1:-$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)}"
 
 BIN="${BIN:-target/release/printer_monitor}"
 if [[ ! -x "$BIN" ]]; then
