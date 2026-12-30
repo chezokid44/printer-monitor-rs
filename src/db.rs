@@ -980,9 +980,10 @@ impl Db {
     }
 
     /// `(polled_at, SupplyLevel)` pairs for every non-null supply reading on
-    /// this printer, oldest first -- the report page's per-supply trend
+    /// this printer -- the report page's per-supply trend
     /// chart is built by aligning these onto one shared timeline (done in
     /// the web layer, matching `printer_report`'s Python code).
+    /// The newest `limit` readings, newest first.
     pub async fn supply_time_series(&self, printer_id: i64, limit: i64) -> Result<Vec<(DateTime<Utc>, SupplyLevel)>, DbError> {
         let rows = sqlx::query(
             "SELECT s.id AS s_id, s.poll_result_id AS s_poll_result_id, s.idx AS s_idx, s.source AS s_source, \
@@ -992,7 +993,7 @@ impl Db {
              FROM supply_levels s \
              JOIN poll_results p ON p.id = s.poll_result_id \
              WHERE p.printer_id = ? AND s.level_percent IS NOT NULL \
-             ORDER BY p.polled_at ASC LIMIT ?",
+             ORDER BY p.polled_at DESC LIMIT ?",
         )
         .bind(printer_id)
         .bind(limit)
@@ -1346,6 +1347,42 @@ mod tests {
         db.set_default_snmp_community(None).await.unwrap();
         assert_eq!(db.default_snmp_community().await.unwrap(), None);
         assert!(!db.has_default_snmp_community().await.unwrap());
+
+        db.pool.close().await;
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn supply_history_keeps_the_newest_readings() {
+        let path = std::env::temp_dir().join(format!("printer_monitor_test_{}.db", rand::random::<u64>()));
+        let db = Db::connect(&format!("sqlite://{}", path.display()), String::new()).await.unwrap();
+        sqlx::query(
+            "INSERT INTO printers (id, name, ip_address, hostname, location, ipp_path, web_panel_override_url, notes, created_at, updated_at) \
+             VALUES (1, 'P', '127.0.0.1', '', '', '/', '', '', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')",
+        )
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        for day in 1..=5i64 {
+            sqlx::query(
+                "INSERT INTO poll_results (id, printer_id, polled_at, online, connectivity_method, connectivity_detail, snmp_attempted, \
+                 snmp_success, snmp_error, ipp_attempted, ipp_success, ipp_error, status_code, status_message) \
+                 VALUES (?, 1, ?, 1, 'ping', '', 0, 0, '', 0, 0, '', '', '')",
+            )
+            .bind(day)
+            .bind(format!("2026-01-0{day}T00:00:00.000Z"))
+            .execute(&db.pool)
+            .await
+            .unwrap();
+            sqlx::query("INSERT INTO supply_levels (poll_result_id, idx, source, name, colorant, level_percent, unit) VALUES (?, 1, 'snmp', 'Black', '', ?, '')")
+                .bind(day)
+                .bind(100.0 - day as f64)
+                .execute(&db.pool)
+                .await
+                .unwrap();
+        }
+        let polls: Vec<i64> = db.supply_time_series(1, 3).await.unwrap().iter().map(|(_, s)| s.poll_result_id).collect();
+        assert_eq!(polls, [5, 4, 3]);
 
         db.pool.close().await;
         let _ = std::fs::remove_file(path);

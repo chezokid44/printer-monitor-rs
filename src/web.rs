@@ -58,6 +58,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/login", get(login_get).post(login_post))
         .route("/logout", post(logout_post))
         .route("/", get(dashboard))
+        .route("/static/chart-4.4.4.umd.js", get(chart_js))
         .route("/printers/add", get(add_printer_get).post(add_printer_post))
         .route("/printers/deleted", get(deleted_printers_get))
         .route("/printers/:id/edit", get(edit_printer_get).post(edit_printer_post))
@@ -89,6 +90,28 @@ fn safe_redirect_target(next: &str) -> &str {
     } else {
         "/"
     }
+}
+
+/// JSON for a `<script type="application/json">` block, where the templates
+/// must output it with `|safe`: browsers don't decode HTML entities inside
+/// `<script>`, so normal escaping would break the JSON. Instead, the
+/// characters that could end the block early become JSON escapes (printer and
+/// supply names can contain anything).
+fn script_json(value: &impl serde::Serialize) -> String {
+    serde_json::to_string(value)
+        .unwrap_or_else(|_| "null".to_string())
+        .replace('<', "\\u003c")
+        .replace('>', "\\u003e")
+        .replace('&', "\\u0026")
+}
+
+/// Chart.js, built in so charts work on networks without internet access. The
+/// version is in the URL, so browsers can cache it for good.
+async fn chart_js() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "text/javascript; charset=utf-8"), (header::CACHE_CONTROL, "public, max-age=31536000, immutable")],
+        include_str!("../static/chart-4.4.4.umd.js"),
+    )
 }
 
 fn fmt_ts(t: &DateTime<Utc>) -> String {
@@ -321,11 +344,11 @@ async fn dashboard(State(state): State<AppState>, jar: SignedCookieJar) -> Respo
         printers: printer_rows,
         has_uptime_data: !uptime_labels.is_empty(),
         has_supply_data: !lowest_supply_labels.is_empty(),
-        uptime_labels_json: serde_json::to_string(&uptime_labels).unwrap_or_default(),
-        uptime_values_json: serde_json::to_string(&uptime_values).unwrap_or_default(),
-        lowest_supply_labels_json: serde_json::to_string(&lowest_supply_labels).unwrap_or_default(),
-        lowest_supply_values_json: serde_json::to_string(&lowest_supply_values).unwrap_or_default(),
-        low_supply_threshold_json: serde_json::to_string(&LOW_SUPPLY_THRESHOLD).unwrap_or_default(),
+        uptime_labels_json: script_json(&uptime_labels),
+        uptime_values_json: script_json(&uptime_values),
+        lowest_supply_labels_json: script_json(&lowest_supply_labels),
+        lowest_supply_values_json: script_json(&lowest_supply_values),
+        low_supply_threshold_json: script_json(&LOW_SUPPLY_THRESHOLD),
     }
     .into_response()
 }
@@ -538,7 +561,7 @@ async fn printer_report(State(state): State<AppState>, jar: SignedCookieJar, Pat
         printer_id: id,
         polls: poll_rows,
         has_chart_data: !timestamps.is_empty(),
-        chart_data_json: serde_json::to_string(&chart_data).unwrap_or_else(|_| "{}".to_string()),
+        chart_data_json: script_json(&chart_data),
         is_deleted,
         deleted_at_display,
         purge_at_display,
@@ -1779,4 +1802,17 @@ async fn logs_stream(State(state): State<AppState>, jar: SignedCookieJar, Query(
     };
 
     Sse::new(stream).keep_alive(KeepAlive::default()).into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn script_json_is_valid_json_that_cannot_close_the_script_block() {
+        let nasty = vec!["\"quoted\" </script><script>alert(1)</script> & <!--"];
+        let out = script_json(&nasty);
+        assert!(!out.contains(['<', '>', '&']), "{out}");
+        assert_eq!(serde_json::from_str::<Vec<String>>(&out).unwrap(), nasty);
+    }
 }

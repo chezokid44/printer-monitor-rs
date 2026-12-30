@@ -67,11 +67,11 @@
   {% endif %}
 </table>
 
-<script id="uptime-labels" type="application/json">{{ uptime_labels_json }}</script>
-<script id="uptime-values" type="application/json">{{ uptime_values_json }}</script>
-<script id="supply-labels" type="application/json">{{ lowest_supply_labels_json }}</script>
-<script id="supply-values" type="application/json">{{ lowest_supply_values_json }}</script>
-<script id="supply-threshold" type="application/json">{{ low_supply_threshold_json }}</script>
+<script id="uptime-labels" type="application/json">{{ uptime_labels_json|safe }}</script>
+<script id="uptime-values" type="application/json">{{ uptime_values_json|safe }}</script>
+<script id="supply-labels" type="application/json">{{ lowest_supply_labels_json|safe }}</script>
+<script id="supply-values" type="application/json">{{ lowest_supply_values_json|safe }}</script>
+<script id="supply-threshold" type="application/json">{{ low_supply_threshold_json|safe }}</script>
 
 <script>
 (function() {
