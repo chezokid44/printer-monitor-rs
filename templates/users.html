@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% block head_title %}Users - Printer Monitor{% endblock %}
+{% block content %}
+
+<h1>Users</h1>
+{% if saved %}<p><strong>Saved.</strong></p>{% endif %}
+<p><a class="btn" href="/users/add">Add user</a></p>
+<table>
+  <tr><th>Username</th><th>Role</th><th>Added</th><th></th></tr>
+  {% for u in users %}
+  <tr>
+    <td>{{ u.username }}{% if u.is_self %} <span class="muted">(you)</span>{% endif %}</td>
+    <td>{{ u.role }}</td>
+    <td>{{ u.created }}</td>
+    <td><a href="/users/{{ u.id }}/edit" aria-label="Edit {{ u.username }}">Edit</a></td>
+  </tr>
+  {% endfor %}
+</table>
+{% endblock %}

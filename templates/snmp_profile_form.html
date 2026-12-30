@@ -1,11 +1,11 @@
 {% extends "base.html" %}
-{% block head_title %}Add SNMP profile - Printer Monitor{% endblock %}
+{% block head_title %}{% if let Some(name) = editing %}Edit {{ name }}{% else %}Add SNMP profile{% endif %} - Printer Monitor{% endblock %}
 {% block content %}
 
-<p><a href="/">&larr; Back to dashboard</a></p>
-<h1>Add an SNMP credential profile</h1>
-<p class="muted">There is no admin site in this version of the app -- SNMP credential profiles and user accounts are
-managed from these two "Add" pages instead. Secrets are encrypted at rest the same way either way.</p>
+<p><a href="/snmp-profiles">&larr; Back to SNMP profiles</a></p>
+<h1>{% if let Some(name) = editing %}Edit {{ name }}{% else %}Add an SNMP credential profile{% endif %}</h1>
+<p class="muted">Secrets are stored encrypted and never shown again.{% if editing.is_some() %} Leave one blank to keep it.
+Changes apply to every printer and site that uses this profile, from the next scan.{% endif %}</p>
 
 {% if !errors.is_empty() %}
 <ul class="errorlist">
@@ -29,11 +29,11 @@ managed from these two "Add" pages instead. Secrets are encrypted at rest the sa
   </p>
   <p>
     <label for="id_community">Community string (SNMPv1/v2c)</label>
-    <input type="text" id="id_community" name="community" value="{{ community }}">
+    <input type="text" id="id_community" name="community" value="{{ community }}" autocomplete="off"{% if has_community %} placeholder="Saved. Leave blank to keep it."{% endif %}>
   </p>
   <p>
     <label for="id_username">Username (SNMPv3 security name)</label>
-    <input type="text" id="id_username" name="username" value="{{ snmp_username }}">
+    <input type="text" id="id_username" name="username" value="{{ snmp_username }}" autocomplete="off">
   </p>
   <p>
     <label for="id_auth_protocol">Auth protocol (SNMPv3)</label>
@@ -45,7 +45,7 @@ managed from these two "Add" pages instead. Secrets are encrypted at rest the sa
   </p>
   <p>
     <label for="id_auth_password">Auth passphrase (SNMPv3)</label>
-    <input type="password" id="id_auth_password" name="auth_password" value="{{ auth_password }}">
+    <input type="password" id="id_auth_password" name="auth_password" value="{{ auth_password }}" autocomplete="new-password"{% if has_auth_password %} placeholder="Saved. Leave blank to keep it."{% endif %}>
   </p>
   <p>
     <label for="id_priv_protocol">Privacy protocol (SNMPv3)</label>
@@ -58,7 +58,7 @@ managed from these two "Add" pages instead. Secrets are encrypted at rest the sa
   </p>
   <p>
     <label for="id_priv_password">Privacy passphrase (SNMPv3)</label>
-    <input type="password" id="id_priv_password" name="priv_password" value="{{ priv_password }}">
+    <input type="password" id="id_priv_password" name="priv_password" value="{{ priv_password }}" autocomplete="new-password"{% if has_priv_password %} placeholder="Saved. Leave blank to keep it."{% endif %}>
   </p>
   <p>
     <label for="id_context_name">Context name (SNMPv3, optional)</label>
@@ -69,6 +69,6 @@ managed from these two "Add" pages instead. Secrets are encrypted at rest the sa
     <input type="text" id="id_context_engine_id" name="context_engine_id" value="{{ context_engine_id }}">
     <span class="muted">Leave blank to use the discovered engine ID.</span>
   </p>
-  <button type="submit" class="btn">Add profile</button>
+  <button type="submit" class="btn">{% if editing.is_some() %}Save changes{% else %}Add profile{% endif %}</button>
 </form>
 {% endblock %}

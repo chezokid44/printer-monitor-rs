@@ -47,6 +47,19 @@ pub enum DbError {
     Validation(Vec<(&'static str, String)>),
 }
 
+impl DbError {
+    /// Whether this is about a value that must be unique but isn't.
+    pub fn is_duplicate(&self) -> bool {
+        matches!(self, DbError::Sqlx(sqlx::Error::Database(e)) if e.is_unique_violation())
+    }
+}
+
+pub enum UserUpdate {
+    Saved,
+    /// Not saved: it would have left no manager.
+    LastManager,
+}
+
 /// Used when no `log_retention_days` setting has been saved yet.
 const DEFAULT_LOG_RETENTION_DAYS: i64 = 30;
 
@@ -171,6 +184,7 @@ impl Db {
         self.ensure_site_option_columns().await?;
         self.ensure_column("printers", "site_id", "INTEGER", "INT").await?;
         self.ensure_column("printers", "folder_id", "INTEGER", "INT").await?;
+        self.ensure_column("users", "session_version", "INTEGER NOT NULL DEFAULT 0", "INT NOT NULL DEFAULT 0").await?;
         Ok(())
     }
 
@@ -252,55 +266,64 @@ impl Db {
     // Users
     // -----------------------------------------------------------------
 
+    const USER_COLUMNS: &'static str = "id, username, password_hash, role, created_at, session_version";
+
+    fn row_to_user(r: &sqlx::any::AnyRow) -> Result<User, DbError> {
+        Ok(User {
+            id: r.try_get::<i64, _>("id")?,
+            username: r.try_get::<String, _>("username")?,
+            password_hash: r.try_get::<String, _>("password_hash")?,
+            role: Role::from_str_opt(&r.try_get::<String, _>("role")?).unwrap_or(Role::Viewer),
+            created_at: parse_ts(&r.try_get::<String, _>("created_at")?)?,
+            session_version: r.try_get::<i64, _>("session_version")?,
+        })
+    }
+
     pub async fn get_user_by_username(&self, username: &str) -> Result<Option<User>, DbError> {
-        let row = sqlx::query("SELECT id, username, password_hash, role, created_at FROM users WHERE username = ?")
-            .bind(username)
-            .fetch_optional(&self.pool)
-            .await?;
-        match row {
-            None => Ok(None),
-            Some(r) => Ok(Some(User {
-                id: r.try_get::<i64, _>("id")?,
-                username: r.try_get::<String, _>("username")?,
-                password_hash: r.try_get::<String, _>("password_hash")?,
-                role: Role::from_str_opt(&r.try_get::<String, _>("role")?).unwrap_or(Role::Viewer),
-                created_at: parse_ts(&r.try_get::<String, _>("created_at")?)?,
-            })),
-        }
+        let sql = format!("SELECT {} FROM users WHERE username = ?", Self::USER_COLUMNS);
+        let row = sqlx::query(&sql).bind(username).fetch_optional(&self.pool).await?;
+        row.as_ref().map(Self::row_to_user).transpose()
     }
 
     pub async fn get_user_by_id(&self, id: i64) -> Result<Option<User>, DbError> {
-        let row = sqlx::query("SELECT id, username, password_hash, role, created_at FROM users WHERE id = ?")
-            .bind(id)
-            .fetch_optional(&self.pool)
-            .await?;
-        match row {
-            None => Ok(None),
-            Some(r) => Ok(Some(User {
-                id: r.try_get::<i64, _>("id")?,
-                username: r.try_get::<String, _>("username")?,
-                password_hash: r.try_get::<String, _>("password_hash")?,
-                role: Role::from_str_opt(&r.try_get::<String, _>("role")?).unwrap_or(Role::Viewer),
-                created_at: parse_ts(&r.try_get::<String, _>("created_at")?)?,
-            })),
-        }
+        let sql = format!("SELECT {} FROM users WHERE id = ?", Self::USER_COLUMNS);
+        let row = sqlx::query(&sql).bind(id).fetch_optional(&self.pool).await?;
+        row.as_ref().map(Self::row_to_user).transpose()
     }
 
     pub async fn list_users(&self) -> Result<Vec<User>, DbError> {
-        let rows = sqlx::query("SELECT id, username, password_hash, role, created_at FROM users ORDER BY username")
-            .fetch_all(&self.pool)
+        let sql = format!("SELECT {} FROM users ORDER BY username", Self::USER_COLUMNS);
+        let rows = sqlx::query(&sql).fetch_all(&self.pool).await?;
+        rows.iter().map(Self::row_to_user).collect()
+    }
+
+    /// A new password also ends the user's sessions. Refuses to leave the app
+    /// without a manager, as nobody could then add one from the web pages.
+    pub async fn update_user(&self, id: i64, username: &str, role: Role, password_hash: Option<&str>) -> Result<UserUpdate, DbError> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("UPDATE users SET username = ?, role = ? WHERE id = ?")
+            .bind(username)
+            .bind(role.as_str())
+            .bind(id)
+            .execute(&mut *tx)
             .await?;
-        rows.into_iter()
-            .map(|r| {
-                Ok(User {
-                    id: r.try_get::<i64, _>("id")?,
-                    username: r.try_get::<String, _>("username")?,
-                    password_hash: r.try_get::<String, _>("password_hash")?,
-                    role: Role::from_str_opt(&r.try_get::<String, _>("role")?).unwrap_or(Role::Viewer),
-                    created_at: parse_ts(&r.try_get::<String, _>("created_at")?)?,
-                })
-            })
-            .collect()
+        let managers: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users WHERE role = ?")
+            .bind(Role::Manager.as_str())
+            .fetch_one(&mut *tx)
+            .await?;
+        if managers == 0 {
+            tx.rollback().await?;
+            return Ok(UserUpdate::LastManager);
+        }
+        if let Some(hash) = password_hash {
+            sqlx::query("UPDATE users SET password_hash = ?, session_version = session_version + 1 WHERE id = ?")
+                .bind(hash)
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
+        Ok(UserUpdate::Saved)
     }
 
     /// `password_hash` must already be hashed (see `crypto::hash_password`)
@@ -403,6 +426,34 @@ impl Db {
         let id = self.last_insert_id(&mut tx).await?;
         tx.commit().await?;
         Ok(id)
+    }
+
+    /// Saves `profile` over the one with its `id`.
+    pub async fn update_snmp_profile(&self, profile: &SnmpCredentialProfile) -> Result<(), DbError> {
+        let errors = profile.validate();
+        if !errors.is_empty() {
+            return Err(DbError::Validation(errors));
+        }
+        sqlx::query(
+            "UPDATE snmp_credential_profiles SET name = ?, version = ?, community = ?, username = ?, auth_protocol = ?, \
+             auth_password = ?, priv_protocol = ?, priv_password = ?, context_name = ?, context_engine_id = ?, updated_at = ? \
+             WHERE id = ?",
+        )
+        .bind(&profile.name)
+        .bind(profile.version.as_str())
+        .bind(crypto::encrypt_value(&profile.community, &self.encryption_key)?)
+        .bind(&profile.username)
+        .bind(&profile.auth_protocol)
+        .bind(crypto::encrypt_value(&profile.auth_password, &self.encryption_key)?)
+        .bind(&profile.priv_protocol)
+        .bind(crypto::encrypt_value(&profile.priv_password, &self.encryption_key)?)
+        .bind(&profile.context_name)
+        .bind(&profile.context_engine_id)
+        .bind(now_string())
+        .bind(profile.id)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
     }
 
     // -----------------------------------------------------------------
@@ -1581,6 +1632,26 @@ mod tests {
         assert_eq!(second.get_user_by_username("alice").await.unwrap().unwrap().username, "alice");
         assert!(second.list_printers(true, None).await.unwrap().is_empty());
         second.pool.close().await;
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn editing_users_keeps_a_manager_and_ends_sessions() {
+        let path = std::env::temp_dir().join(format!("printer_monitor_test_{}.db", rand::random::<u64>()));
+        let db = Db::connect(&format!("sqlite://{}", path.display()), String::new()).await.unwrap();
+        let ann = db.create_user("ann", "hash", Role::Manager).await.unwrap();
+        let bob = db.create_user("bob", "hash", Role::Viewer).await.unwrap();
+
+        assert!(matches!(db.update_user(ann, "ann", Role::Viewer, None).await.unwrap(), UserUpdate::LastManager));
+        assert_eq!(db.get_user_by_id(ann).await.unwrap().unwrap().role, Role::Manager, "rolled back");
+        assert!(db.update_user(bob, "ann", Role::Viewer, None).await.err().unwrap().is_duplicate());
+
+        assert!(matches!(db.update_user(bob, "rob", Role::Manager, None).await.unwrap(), UserUpdate::Saved));
+        assert!(matches!(db.update_user(ann, "ann", Role::Viewer, Some("new")).await.unwrap(), UserUpdate::Saved));
+        let (ann, rob) = (db.get_user_by_id(ann).await.unwrap().unwrap(), db.get_user_by_id(bob).await.unwrap().unwrap());
+        assert_eq!((ann.role, ann.password_hash.as_str(), ann.session_version), (Role::Viewer, "new", 1));
+        assert_eq!((rob.username.as_str(), rob.password_hash.as_str(), rob.session_version), ("rob", "hash", 0));
+        db.pool.close().await;
         let _ = std::fs::remove_file(path);
     }
 
