@@ -172,13 +172,19 @@ binary has not yet been installed through the package.
 - `BIND_ADDR` -- defaults to `0.0.0.0:8000`; overridable per-run with `serve --bind`.
 - `POLL_CONCURRENCY` -- defaults to 10; overridable per-run with `poll --concurrency`.
 
-### Release files
+### Releasing a new version
 
-`./packaging/build-release.sh` builds both zips and `SHA256SUMS.txt` into `dist/`. GitHub does the
-same (`.github/workflows/release-build.yml`) when a pull request that raises the version in
-`Cargo.toml` is approved, and again when it's merged; run it by hand from **Actions > Release build >
-Run workflow**. Download the files from the bottom of the run's page and attach them to the release.
-Use the merge build for that, as it's exactly what's on `main`.
+1. In a pull request into `main`, raise the version in `Cargo.toml` (run `cargo build` so `Cargo.lock`
+   follows) and add release notes as `release-notes/v<version>.md`. Without that file, GitHub writes
+   a list of changes instead.
+2. Merge it. GitHub (`.github/workflows/release-build.yml`) runs the tests, builds the Windows and
+   Linux zips and `SHA256SUMS.txt`, and puts them on a draft release.
+3. Check the draft on the **Releases** page and publish it. That also creates the tag.
+
+Approving the pull request also runs a trial build, which only attaches the files to the run. To build
+again by hand, use **Actions > Release build > Run workflow**. Another merge before you publish
+refreshes the draft's files but keeps your edits to its notes. `./packaging/build-release.sh` builds
+the same files locally into `dist/`.
 
 ## Roles
 
