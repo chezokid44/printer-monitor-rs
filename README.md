@@ -138,9 +138,9 @@ account around it.
 ### Linux (systemd, via a .deb package)
 
 1. `cargo build --release` on (or targeting) the Debian/Ubuntu system you're deploying to.
-2. `./packaging/linux/build-deb.sh` -- builds `printer-monitor_0.1.0_<arch>.deb` next to the project
+2. `./packaging/linux/build-deb.sh` -- builds `printer-monitor_0.2.0_<arch>.deb` next to the project
    root (needs `dpkg-deb`, which ships with `dpkg` on every Debian-family system).
-3. `sudo apt install ./printer-monitor_0.1.0_<arch>.deb` (or `sudo dpkg -i ...`).
+3. `sudo apt install ./printer-monitor_0.2.0_<arch>.deb` (or `sudo dpkg -i ...`).
 
 The package creates a dedicated `printer-monitor` system user, installs to `/opt/printer-monitor`,
 writes `/etc/printer-monitor/.env` with generated secrets, creates a first Manager account, enables

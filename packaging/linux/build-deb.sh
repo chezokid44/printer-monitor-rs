@@ -10,7 +10,7 @@
 # Needs dpkg-deb (part of dpkg -- already on every Debian/Ubuntu system).
 set -euo pipefail
 
-VERSION="${1:-0.1.0}"
+VERSION="${1:-0.2.0}"
 ARCH="$(dpkg --print-architecture 2>/dev/null || echo amd64)"
 PKG_NAME="printer-monitor"
 
