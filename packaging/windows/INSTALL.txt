@@ -14,7 +14,7 @@ Needs 64-bit Windows 10 / Windows Server 2016 or later.
 5. Open http://localhost:8000/ and log in.
 
 This installs the "PrinterMonitor" service, which runs the dashboard and
-scans printers every 5 minutes. Change that on the dashboard's Schedule page.
+scans printers every 5 minutes. Change that on the dashboard's Settings page.
 
 To reach the dashboard from other computers, allow inbound TCP port 8000 in
 Windows Firewall. It is plain HTTP, so keep it on a trusted network.

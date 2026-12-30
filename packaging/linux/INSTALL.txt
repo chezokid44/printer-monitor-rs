@@ -9,7 +9,7 @@ Copy the login and keys it prints (also saved in
 /etc/printer-monitor/setup-code.txt), then open http://<this host>:8000/
 
 This installs printer-monitor.service, which runs the dashboard and scans
-printers every 5 minutes. Change that on the dashboard's Schedule page.
+printers every 5 minutes. Change that on the dashboard's Settings page.
 
 Uninstall: sudo apt remove printer-monitor   (keeps the database and keys)
            sudo apt purge printer-monitor    (deletes everything)

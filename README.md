@@ -100,7 +100,7 @@ every startup. If the schema ever needs a second version, add `0002_*.sql` to *b
    ```
    (omit `--password` to be prompted for one without it echoing to the terminal.)
 4. `cargo run -- serve` and open `http://<bind-addr>/`. It scans every printer on the schedule set on
-   the Schedule page (every 5 minutes by default). `cargo run -- poll` runs one extra pass by hand.
+   the Settings page (every 5 minutes by default). `cargo run -- poll` runs one extra pass by hand.
 
 ## Running as a service
 
@@ -181,11 +181,11 @@ Three roles, stored in a plain `role` column on the user:
 | Dashboard, printer reports, CSV export | yes | yes | yes |
 | Add, edit and scan printers | - | yes | yes |
 | Delete and restore printers | - | - | yes |
-| Users, SNMP profiles, schedule, logs | - | - | yes |
+| Users, SNMP profiles, settings, logs | - | - | yes |
 
 An Operator never sees SNMP credentials, but can choose which profile a printer uses and what address
 it's polled at. Someone who points a printer entry at a machine they control could capture an
-SNMPv1/v2c community string that way, so give the role only to people you'd trust with those.
+SNMPv1/v2c community string (including the default one) that way, so give the role only to people you'd trust with those.
 
 There's no public sign-up; accounts are
 created by an existing Manager from the "Add user" page, or via `create-user` for the first one.
@@ -195,7 +195,7 @@ Python build managed from `/admin/` -- get their own manager-only "Add SNMP prof
 
 ## Scanning: schedule and "Scan now"
 
-The `serve` process scans every enabled printer itself. Managers set how often on the **Schedule**
+The `serve` process scans every enabled printer itself. Managers set how often on the **Settings**
 page (1 minute to 1 week, or 0 to turn automatic scans off; the default is 5 minutes). Changes apply
 within a few seconds, without a restart. The setting and the last scan time are in the database, so
 they survive restarts, and several `serve` processes sharing one database won't scan twice.
@@ -205,6 +205,12 @@ Both actions are recorded on the Logs page with the user's name.
 
 Version 0.1.0 polled from a systemd timer or Windows scheduled task instead; the installers remove
 those on upgrade. If you run `poll` from your own cron job, remove it or set the schedule to 0.
+
+## Default SNMP community
+
+Managers can set one SNMPv2c community on the **Settings** page. It's used for every printer with no
+SNMP credential profile selected; selecting any profile on a printer overrides it, and **Don't use
+SNMP for this printer** opts one out (e.g. IPP-only printers). It's stored encrypted, like profiles.
 
 ## Printer details
 

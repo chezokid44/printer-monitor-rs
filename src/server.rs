@@ -43,7 +43,7 @@ pub fn session_secret_or_warn() -> String {
 const RETENTION_CHECK_INTERVAL: Duration = Duration::from_secs(3600);
 
 /// How often the scheduler checks whether a scan is due -- and so how
-/// quickly a change on the Schedule page takes effect.
+/// quickly a change on the Settings page takes effect.
 const SCHEDULE_CHECK_INTERVAL: Duration = Duration::from_secs(5);
 
 /// Builds the router and serves it on `bind_addr` until `shutdown` resolves,
@@ -87,7 +87,7 @@ fn spawn_retention_task(db: Arc<Db>) {
     });
 }
 
-/// Scans every enabled printer at the interval set on the Schedule page.
+/// Scans every enabled printer at the interval set on the Settings page.
 /// Scans run one after another in this single task, so one that takes longer
 /// than the interval delays the next instead of overlapping it.
 fn spawn_scheduler_task(db: Arc<Db>) {

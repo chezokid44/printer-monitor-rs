@@ -49,9 +49,11 @@ pub enum DbError {
 const DEFAULT_LOG_RETENTION_DAYS: i64 = 30;
 
 /// How often `serve` scans the whole fleet until a manager changes it on the
-/// Schedule page.
+/// Settings page.
 const DEFAULT_POLL_INTERVAL_MINUTES: i64 = 5;
 const POLL_INTERVAL_KEY: &str = "poll_interval_minutes";
+/// Stored encrypted.
+const DEFAULT_COMMUNITY_KEY: &str = "default_snmp_community";
 const LAST_SCHEDULED_POLL_KEY: &str = "last_scheduled_poll_at";
 
 /// How long a soft-deleted printer stays recoverable before
@@ -153,6 +155,7 @@ impl Db {
         // Not just another file in the loop above -- see this fn's own
         // doc comment for why.
         self.ensure_printer_deleted_at_column().await?;
+        self.ensure_printer_snmp_disabled_column().await?;
         Ok(())
     }
 
@@ -174,16 +177,28 @@ impl Db {
     /// need this same existence-check dance a second time for little
     /// benefit.
     async fn ensure_printer_deleted_at_column(&self) -> Result<(), DbError> {
+        self.ensure_printer_column("deleted_at", "TEXT NULL", "VARCHAR(30) NULL").await
+    }
+
+    /// Added after 0.1.0.
+    async fn ensure_printer_snmp_disabled_column(&self) -> Result<(), DbError> {
+        self.ensure_printer_column("snmp_disabled", "INTEGER NOT NULL DEFAULT 0", "SMALLINT NOT NULL DEFAULT 0").await
+    }
+
+    /// Adds a column to `printers` unless it's already there. `column` and
+    /// the definitions go into the SQL as they are: constants only.
+    async fn ensure_printer_column(&self, column: &str, sqlite_def: &str, mysql_def: &str) -> Result<(), DbError> {
         let exists = match self.dialect {
             Dialect::Sqlite => {
                 let rows = sqlx::query("PRAGMA table_info(printers)").fetch_all(&self.pool).await?;
-                rows.iter().any(|r| r.try_get::<String, _>("name").map(|n| n == "deleted_at").unwrap_or(false))
+                rows.iter().any(|r| r.try_get::<String, _>("name").map(|n| n == column).unwrap_or(false))
             }
             Dialect::MySql => {
                 let row = sqlx::query(
                     "SELECT COUNT(*) AS c FROM information_schema.columns \
-                     WHERE table_schema = DATABASE() AND table_name = 'printers' AND column_name = 'deleted_at'",
+                     WHERE table_schema = DATABASE() AND table_name = 'printers' AND column_name = ?",
                 )
+                .bind(column)
                 .fetch_one(&self.pool)
                 .await?;
                 row.try_get::<i64, _>("c")? > 0
@@ -192,11 +207,11 @@ impl Db {
         if exists {
             return Ok(());
         }
-        let ddl = match self.dialect {
-            Dialect::Sqlite => "ALTER TABLE printers ADD COLUMN deleted_at TEXT NULL",
-            Dialect::MySql => "ALTER TABLE printers ADD COLUMN deleted_at VARCHAR(30) NULL",
+        let definition = match self.dialect {
+            Dialect::Sqlite => sqlite_def,
+            Dialect::MySql => mysql_def,
         };
-        sqlx::query(ddl).execute(&self.pool).await?;
+        sqlx::query(&format!("ALTER TABLE printers ADD COLUMN {column} {definition}")).execute(&self.pool).await?;
         Ok(())
     }
 
@@ -378,6 +393,7 @@ impl Db {
             hostname: r.try_get::<String, _>("hostname")?,
             location: r.try_get::<String, _>("location")?,
             snmp_port: r.try_get::<i64, _>("snmp_port")? as i32,
+            snmp_disabled: r.try_get::<i64, _>("snmp_disabled")? != 0,
             ipp_enabled: r.try_get::<i64, _>("ipp_enabled")? != 0,
             ipp_port: r.try_get::<i64, _>("ipp_port")? as i32,
             ipp_use_tls: r.try_get::<i64, _>("ipp_use_tls")? != 0,
@@ -401,7 +417,7 @@ impl Db {
     // dropped outright. `deleted_at` (added by `ensure_printer_deleted_at_column`
     // above) IS included -- see that fn's doc comment for why it's handled
     // differently from every other schema change in this project.
-    const PRINTER_COLUMNS: &'static str = "id, name, ip_address, hostname, location, snmp_port, \
+    const PRINTER_COLUMNS: &'static str = "id, name, ip_address, hostname, location, snmp_port, snmp_disabled, \
          ipp_enabled, ipp_port, ipp_use_tls, ipp_path, web_panel_override_url, enabled, notes, added_by_id, \
          deleted_at, created_at, updated_at";
 
@@ -458,15 +474,16 @@ impl Db {
         let mut tx = self.pool.begin().await?;
         sqlx::query(
             "INSERT INTO printers \
-             (name, ip_address, hostname, location, snmp_port, ipp_enabled, ipp_port, \
+             (name, ip_address, hostname, location, snmp_port, snmp_disabled, ipp_enabled, ipp_port, \
               ipp_use_tls, ipp_path, web_panel_override_url, enabled, notes, added_by_id, created_at, updated_at) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(&input.name)
         .bind(&input.ip_address)
         .bind(&input.hostname)
         .bind(&input.location)
         .bind(input.snmp_port as i64)
+        .bind(bool_to_i64(input.snmp_disabled))
         .bind(bool_to_i64(input.ipp_enabled))
         .bind(input.ipp_port as i64)
         .bind(bool_to_i64(input.ipp_use_tls))
@@ -505,7 +522,7 @@ impl Db {
         let now = now_string();
         let mut tx = self.pool.begin().await?;
         let res = sqlx::query(
-            "UPDATE printers SET name = ?, ip_address = ?, hostname = ?, location = ?, snmp_port = ?, \
+            "UPDATE printers SET name = ?, ip_address = ?, hostname = ?, location = ?, snmp_port = ?, snmp_disabled = ?, \
              ipp_enabled = ?, ipp_port = ?, ipp_use_tls = ?, ipp_path = ?, web_panel_override_url = ?, \
              enabled = ?, notes = ?, updated_at = ? WHERE id = ?",
         )
@@ -514,6 +531,7 @@ impl Db {
         .bind(&input.hostname)
         .bind(&input.location)
         .bind(input.snmp_port as i64)
+        .bind(bool_to_i64(input.snmp_disabled))
         .bind(bool_to_i64(input.ipp_enabled))
         .bind(input.ipp_port as i64)
         .bind(bool_to_i64(input.ipp_use_tls))
@@ -1175,6 +1193,26 @@ impl Db {
         self.set_setting("log_retention_days", &days.to_string()).await
     }
 
+    /// The SNMPv2c community used for printers that have no credential
+    /// profile of their own, if a manager has set one.
+    pub async fn default_snmp_community(&self) -> Result<Option<String>, DbError> {
+        let Some(stored) = self.get_setting(DEFAULT_COMMUNITY_KEY).await?.filter(|s| !s.is_empty()) else { return Ok(None) };
+        Ok(Some(crypto::decrypt_value(&stored, &self.encryption_key)?))
+    }
+
+    /// Whether there is one, without needing to decrypt it.
+    pub async fn has_default_snmp_community(&self) -> Result<bool, DbError> {
+        Ok(self.get_setting(DEFAULT_COMMUNITY_KEY).await?.is_some_and(|s| !s.is_empty()))
+    }
+
+    pub async fn set_default_snmp_community(&self, community: Option<&str>) -> Result<(), DbError> {
+        let stored = match community {
+            Some(c) => crypto::encrypt_value(c, &self.encryption_key)?,
+            None => String::new(),
+        };
+        self.set_setting(DEFAULT_COMMUNITY_KEY, &stored).await
+    }
+
     /// Minutes between automatic scans of the whole fleet; 0 means off.
     pub async fn poll_interval_minutes(&self) -> Result<i64, DbError> {
         Ok(self.get_setting(POLL_INTERVAL_KEY).await?.and_then(|s| s.trim().parse().ok()).unwrap_or(DEFAULT_POLL_INTERVAL_MINUTES))
@@ -1288,6 +1326,26 @@ mod tests {
         db.set_poll_interval_minutes(5).await.unwrap();
         db.set_setting(LAST_SCHEDULED_POLL_KEY, &minutes_ago(-60)).await.unwrap();
         assert!(db.claim_scheduled_poll().await.unwrap(), "clock set back");
+
+        db.pool.close().await;
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn default_community_is_encrypted_and_can_be_removed() {
+        let path = std::env::temp_dir().join(format!("printer_monitor_test_{}.db", rand::random::<u64>()));
+        let key = format!("{}=", "A".repeat(43)); // 32 bytes in base64
+        let db = Db::connect(&format!("sqlite://{}", path.display()), key).await.unwrap();
+
+        assert_eq!(db.default_snmp_community().await.unwrap(), None);
+        db.set_default_snmp_community(Some("s3cret-community")).await.unwrap();
+        assert_eq!(db.default_snmp_community().await.unwrap().as_deref(), Some("s3cret-community"));
+        let stored = db.get_setting(DEFAULT_COMMUNITY_KEY).await.unwrap().unwrap();
+        assert!(!stored.contains("s3cret"), "stored in plaintext: {stored}");
+
+        db.set_default_snmp_community(None).await.unwrap();
+        assert_eq!(db.default_snmp_community().await.unwrap(), None);
+        assert!(!db.has_default_snmp_community().await.unwrap());
 
         db.pool.close().await;
         let _ = std::fs::remove_file(path);

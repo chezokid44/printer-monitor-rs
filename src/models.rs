@@ -20,7 +20,7 @@ pub enum Role {
     /// Everything.
     Manager,
     /// Adds, edits and scans printers, but can't delete them or touch users,
-    /// SNMP profiles, the schedule or logs.
+    /// SNMP profiles, settings or logs.
     Operator,
     /// Read-only dashboard and reports.
     Viewer,
@@ -120,6 +120,27 @@ pub struct SnmpCredentialProfile {
 }
 
 impl SnmpCredentialProfile {
+    /// The default community from the Settings page, as a stand-in profile
+    /// for printers that have none of their own. Not a database row.
+    pub fn default_community(community: String) -> Self {
+        let now = Utc::now();
+        SnmpCredentialProfile {
+            id: 0,
+            name: "Default community".to_string(),
+            version: SnmpVersionChoice::V2c,
+            community,
+            username: String::new(),
+            auth_protocol: "none".to_string(),
+            auth_password: String::new(),
+            priv_protocol: "none".to_string(),
+            priv_password: String::new(),
+            context_name: String::new(),
+            context_engine_id: String::new(),
+            created_at: now,
+            updated_at: now,
+        }
+    }
+
     /// SNMPv3 security level implied by the configured protocols.
     pub fn security_level(&self) -> &'static str {
         if self.auth_protocol == "none" {
@@ -175,6 +196,8 @@ pub struct Printer {
     pub hostname: String,
     pub location: String,
     pub snmp_port: i32,
+    /// Never use SNMP, not even with the default community.
+    pub snmp_disabled: bool,
     pub ipp_enabled: bool,
     pub ipp_port: i32,
     pub ipp_use_tls: bool,
@@ -226,6 +249,8 @@ pub struct PrinterInput {
     pub hostname: String,
     pub location: String,
     pub snmp_port: i32,
+    /// Never use SNMP, not even with the default community.
+    pub snmp_disabled: bool,
     pub ipp_enabled: bool,
     pub ipp_port: i32,
     pub ipp_use_tls: bool,
@@ -398,7 +423,7 @@ pub enum LogSource {
     Ipp,
     Poll,
     /// A Manager action rather than something `poll.rs` observed --
-    /// printer delete/restore/permanent-removal, "Scan now" and schedule changes (see
+    /// printer delete/restore/permanent-removal, "Scan now" and settings changes (see
     /// `Db::soft_delete_printer`/`restore_printer`/`purge_deleted_printers`
     /// in `db.rs`). Added so those show up on the same Logs page as
     /// everything else rather than needing a separate audit trail.

@@ -68,7 +68,9 @@ pub fn build_router(state: AppState) -> Router {
         .route("/printers/:id/report.csv", get(printer_report_csv))
         .route("/snmp-profiles/add", get(add_snmp_profile_get).post(add_snmp_profile_post))
         .route("/users/add", get(add_user_get).post(add_user_post))
-        .route("/schedule", get(schedule_get).post(schedule_post))
+        .route("/settings", get(settings_get))
+        .route("/settings/schedule", post(schedule_post))
+        .route("/settings/snmp", post(default_community_post))
         .route("/logs", get(logs_get))
         .route("/logs/retention", post(logs_retention_post))
         .route("/logs/stream", get(logs_stream))
@@ -710,6 +712,7 @@ struct AddPrinterTemplate {
     ipp_enabled: bool,
     ipp_port: String,
     ipp_use_tls: bool,
+    snmp_disabled: bool,
     ipp_path: String,
     web_panel_override_url: String,
     enabled: bool,
@@ -759,6 +762,7 @@ async fn add_printer_get(State(state): State<AppState>, jar: SignedCookieJar) ->
         ipp_enabled: true,
         ipp_port: "631".to_string(),
         ipp_use_tls: false,
+        snmp_disabled: false,
         ipp_path: "/ipp/print".to_string(),
         web_panel_override_url: String::new(),
         enabled: true,
@@ -803,6 +807,7 @@ async fn add_printer_post(State(state): State<AppState>, jar: SignedCookieJar, F
     let ipp_enabled = fields.contains_key("ipp_enabled");
     let ipp_port_raw = get("ipp_port");
     let ipp_use_tls = fields.contains_key("ipp_use_tls");
+    let snmp_disabled = fields.contains_key("snmp_disabled");
     let ipp_path_raw = get("ipp_path");
     let enabled = fields.contains_key("enabled");
     let notes = get("notes");
@@ -825,6 +830,7 @@ async fn add_printer_post(State(state): State<AppState>, jar: SignedCookieJar, F
             ipp_enabled,
             ipp_port,
             ipp_use_tls,
+            snmp_disabled,
             ipp_path: ipp_path.clone(),
             web_panel_override_url: web_panel_override_url.clone(),
             enabled,
@@ -851,6 +857,7 @@ async fn add_printer_post(State(state): State<AppState>, jar: SignedCookieJar, F
         ipp_enabled,
         ipp_port: ipp_port_raw,
         ipp_use_tls,
+        snmp_disabled,
         ipp_path,
         web_panel_override_url,
         enabled,
@@ -899,6 +906,7 @@ struct EditPrinterTemplate {
     ipp_enabled: bool,
     ipp_port: String,
     ipp_use_tls: bool,
+    snmp_disabled: bool,
     ipp_path: String,
     web_panel_override_url: String,
     enabled: bool,
@@ -945,6 +953,7 @@ async fn edit_printer_get(State(state): State<AppState>, jar: SignedCookieJar, P
         ipp_enabled: printer.ipp_enabled,
         ipp_port: printer.ipp_port.to_string(),
         ipp_use_tls: printer.ipp_use_tls,
+        snmp_disabled: printer.snmp_disabled,
         ipp_path: printer.ipp_path,
         web_panel_override_url: printer.web_panel_override_url,
         enabled: printer.enabled,
@@ -999,6 +1008,7 @@ async fn edit_printer_post(
     let ipp_enabled = fields.contains_key("ipp_enabled");
     let ipp_port_raw = get("ipp_port");
     let ipp_use_tls = fields.contains_key("ipp_use_tls");
+    let snmp_disabled = fields.contains_key("snmp_disabled");
     let ipp_path_raw = get("ipp_path");
     let enabled = fields.contains_key("enabled");
     let notes = get("notes");
@@ -1021,6 +1031,7 @@ async fn edit_printer_post(
             ipp_enabled,
             ipp_port,
             ipp_use_tls,
+            snmp_disabled,
             ipp_path: ipp_path.clone(),
             web_panel_override_url: web_panel_override_url.clone(),
             enabled,
@@ -1050,6 +1061,7 @@ async fn edit_printer_post(
         ipp_enabled,
         ipp_port: ipp_port_raw,
         ipp_use_tls,
+        snmp_disabled,
         ipp_path,
         web_panel_override_url,
         enabled,
@@ -1423,16 +1435,17 @@ async fn add_user_post(State(state): State<AppState>, jar: SignedCookieJar, Form
 }
 
 // -----------------------------------------------------------------------
-// Schedule (manager only): how often `serve` scans every printer. The scans
-// themselves are run by `spawn_scheduler_task` in server.rs.
+// Settings (manager only): how often `serve` scans every printer (the scans
+// themselves are run by `spawn_scheduler_task` in server.rs), and the default
+// SNMP community.
 // -----------------------------------------------------------------------
 
 /// One week.
 const MAX_POLL_INTERVAL_MINUTES: i64 = 7 * 24 * 60;
 
 #[derive(Template)]
-#[template(path = "schedule.html")]
-struct ScheduleTemplate {
+#[template(path = "settings.html")]
+struct SettingsTemplate {
     current_username: Option<String>,
     can_manage: bool,
     can_edit_printers: bool,
@@ -1442,12 +1455,30 @@ struct ScheduleTemplate {
     active: bool,
     last_scan: Option<String>,
     next_scan: Option<String>,
+    community_set: bool,
     saved: bool,
-    error: Option<String>,
+    schedule_error: Option<String>,
+    community_error: Option<&'static str>,
+}
+
+/// Why a submitted settings form wasn't saved.
+enum Rejected {
+    /// The entry, to show again, and what's wrong with it.
+    Schedule(String, String),
+    Community(&'static str),
 }
 
 #[derive(Deserialize, Default)]
-struct ScheduleQuery {
+struct DefaultCommunityFormBody {
+    #[serde(default)]
+    community: String,
+    /// "remove" for the Remove button.
+    #[serde(default)]
+    action: String,
+}
+
+#[derive(Deserialize, Default)]
+struct SettingsQuery {
     #[serde(default)]
     saved: String,
 }
@@ -1458,8 +1489,7 @@ struct ScheduleFormBody {
     interval_minutes: String,
 }
 
-/// `rejected` is an invalid entry to show again, with the reason.
-async fn schedule_page(db: &Db, user: User, saved: bool, rejected: Option<(String, String)>) -> Response {
+async fn settings_page(db: &Db, user: User, saved: bool, rejected: Option<Rejected>) -> Response {
     let (interval, last) = match (db.poll_interval_minutes().await, db.last_scheduled_poll().await) {
         (Ok(i), Ok(l)) => (i, l),
         (Err(e), _) | (_, Err(e)) => return (StatusCode::INTERNAL_SERVER_ERROR, format!("database error: {e}")).into_response(),
@@ -1468,11 +1498,16 @@ async fn schedule_page(db: &Db, user: User, saved: bool, rejected: Option<(Strin
         Some(next) if next > Utc::now() => format!("{} UTC", fmt_ts(&next)),
         _ => "within a few seconds".to_string(),
     });
-    let (interval_value, error) = match rejected {
-        Some((value, error)) => (value, Some(error)),
-        None => (interval.to_string(), None),
+    let community_set = match db.has_default_snmp_community().await {
+        Ok(set) => set,
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, format!("database error: {e}")).into_response(),
     };
-    ScheduleTemplate {
+    let (interval_value, schedule_error, community_error) = match rejected {
+        Some(Rejected::Schedule(value, error)) => (value, Some(error), None),
+        Some(Rejected::Community(error)) => (interval.to_string(), None, Some(error)),
+        None => (interval.to_string(), None, None),
+    };
+    SettingsTemplate {
         current_username: Some(user.username),
         can_manage: true,
         can_edit_printers: true,
@@ -1481,15 +1516,17 @@ async fn schedule_page(db: &Db, user: User, saved: bool, rejected: Option<(Strin
         active: interval > 0,
         last_scan: last.map(|l| format!("{} UTC", fmt_ts(&l))),
         next_scan,
+        community_set,
         saved,
-        error,
+        schedule_error,
+        community_error,
     }
     .into_response()
 }
 
-async fn schedule_get(State(state): State<AppState>, jar: SignedCookieJar, Query(q): Query<ScheduleQuery>) -> Response {
+async fn settings_get(State(state): State<AppState>, jar: SignedCookieJar, Query(q): Query<SettingsQuery>) -> Response {
     match require_manager(&state, &jar).await {
-        Ok(user) => schedule_page(&state.db, user, q.saved == "1", None).await,
+        Ok(user) => settings_page(&state.db, user, q.saved == "1", None).await,
         Err(r) => r,
     }
 }
@@ -1503,7 +1540,7 @@ async fn schedule_post(State(state): State<AppState>, jar: SignedCookieJar, Form
         Ok(m) if (0..=MAX_POLL_INTERVAL_MINUTES).contains(&m) => m,
         _ => {
             let error = format!("Enter a whole number of minutes from 0 to {MAX_POLL_INTERVAL_MINUTES}.");
-            return schedule_page(&state.db, user, false, Some((body.interval_minutes, error))).await;
+            return settings_page(&state.db, user, false, Some(Rejected::Schedule(body.interval_minutes, error))).await;
         }
     };
     if let Err(e) = state.db.set_poll_interval_minutes(minutes).await {
@@ -1511,7 +1548,36 @@ async fn schedule_post(State(state): State<AppState>, jar: SignedCookieJar, Form
     }
     let change = if minutes == 0 { "turned off".to_string() } else { format!("set to every {minutes} minute(s)") };
     log_admin_action(&state.db, None, format!("Automatic scanning {change} by {}", user.username)).await;
-    Redirect::to("/schedule?saved=1").into_response()
+    Redirect::to("/settings?saved=1").into_response()
+}
+
+/// Sets or removes the default SNMP community. The current one is never sent
+/// back to the browser; the page only says whether there is one.
+async fn default_community_post(State(state): State<AppState>, jar: SignedCookieJar, Form(body): Form<DefaultCommunityFormBody>) -> Response {
+    let user = match require_manager(&state, &jar).await {
+        Ok(u) => u,
+        Err(r) => return r,
+    };
+    let remove = body.action == "remove";
+    let community = body.community.trim();
+    if !remove {
+        let error = if community.is_empty() {
+            Some("Enter a community, or use Remove to stop using a default.")
+        } else if community.len() > 200 {
+            Some("The community is too long (200 characters at most).")
+        } else {
+            None
+        };
+        if let Some(error) = error {
+            return settings_page(&state.db, user, false, Some(Rejected::Community(error))).await;
+        }
+    }
+    if let Err(e) = state.db.set_default_snmp_community((!remove).then_some(community)).await {
+        return (StatusCode::INTERNAL_SERVER_ERROR, format!("could not save the setting: {e}")).into_response();
+    }
+    let change = if remove { "removed" } else { "changed" };
+    log_admin_action(&state.db, None, format!("Default SNMP community {change} by {}", user.username)).await;
+    Redirect::to("/settings?saved=1").into_response()
 }
 
 // -----------------------------------------------------------------------
@@ -1526,7 +1592,7 @@ async fn schedule_post(State(state): State<AppState>, jar: SignedCookieJar, Form
 // that polls the database every couple of seconds for rows newer than the
 // last one the browser has seen and pushes them down as they appear --
 // which, since log lines are only written when a scan finishes (on the
-// interval set on the Schedule page, not continuously),
+// interval set on the Settings page, not continuously),
 // means the page sits quiet between poll cycles and then updates within a
 // couple of seconds of the next one landing, with no page refresh needed.
 // -----------------------------------------------------------------------

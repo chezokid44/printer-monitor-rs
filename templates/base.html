@@ -65,7 +65,7 @@
   <a class="brand" href="/">Printer Monitor</a>
   <nav>
     {% if let Some(name) = current_username %}
-      {% if can_edit_printers %}<a href="/printers/add">Add printer</a>{% endif %}{% if can_manage %}<a href="/snmp-profiles/add">Add SNMP profile</a><a href="/users/add">Add user</a><a href="/schedule">Schedule</a><a href="/logs">Logs</a><a href="/printers/deleted">Deleted printers</a>{% endif %}
+      {% if can_edit_printers %}<a href="/printers/add">Add printer</a>{% endif %}{% if can_manage %}<a href="/snmp-profiles/add">Add SNMP profile</a><a href="/users/add">Add user</a><a href="/settings">Settings</a><a href="/logs">Logs</a><a href="/printers/deleted">Deleted printers</a>{% endif %}
       <span class="muted" style="margin-left:1.25rem;color:#cbd5e1;">{{ name }}</span>
       <form method="post" action="/logout" style="display:inline;">
         <button type="submit" class="btn secondary" style="margin-left:0.75rem;">Log out</button>

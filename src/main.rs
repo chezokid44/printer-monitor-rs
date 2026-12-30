@@ -83,7 +83,7 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Run the web dashboard server, which also scans every printer on the
-    /// schedule set on its Schedule page.
+    /// schedule set on its Settings page.
     Serve {
         /// Overrides the BIND_ADDR environment variable.
         #[arg(long)]

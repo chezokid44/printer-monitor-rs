@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% block head_title %}Settings - Printer Monitor{% endblock %}
+{% block content %}
+
+<p><a href="/">&larr; Back to dashboard</a></p>
+<h1>Settings</h1>
+{% if saved %}<p><strong>Settings saved.</strong></p>{% endif %}
+
+<h2>Scan schedule</h2>
+<p class="muted">
+  How often every enabled printer is scanned automatically. To scan one printer right away, use
+  <strong>Scan now</strong> on its report page.
+</p>
+
+<form method="post" action="/settings/schedule" class="retention-form">
+  <label for="id_interval_minutes" style="margin-bottom:0;">Scan every</label>
+  <input type="number" id="id_interval_minutes" name="interval_minutes" min="0" max="{{ max_interval }}" value="{{ interval_value }}" required>
+  <span class="muted">minutes (0 = no automatic scans)</span>
+  <button type="submit" class="btn">Save</button>
+</form>
+{% if let Some(e) = schedule_error %}<p class="errorlist">{{ e }}</p>{% endif %}
+
+<table>
+  <tr><th>Automatic scans</th><td>{% if active %}On{% else %}Off{% endif %}</td></tr>
+  <tr><th>Last automatic scan started</th><td>{% if let Some(t) = last_scan %}{{ t }}{% else %}Never{% endif %}</td></tr>
+  <tr><th>Next automatic scan</th><td>{% if let Some(t) = next_scan %}{{ t }}{% else %}-{% endif %}</td></tr>
+</table>
+
+<h2>Default SNMP community</h2>
+<p class="muted">
+  An SNMPv2c community used for every printer that has no SNMP credential profile selected. To override it for one
+  printer, select a profile on that printer's edit page, or tick <strong>Don't use SNMP for this printer</strong> there.
+</p>
+<p>Currently: <strong>{% if community_set %}set{% else %}not set{% endif %}</strong>{% if community_set %} <span class="muted">(stored encrypted, not shown)</span>{% endif %}</p>
+<form method="post" action="/settings/snmp" class="retention-form">
+  <label for="id_community" style="margin-bottom:0;">{% if community_set %}New community{% else %}Community{% endif %}</label>
+  <input type="password" id="id_community" name="community" maxlength="200" autocomplete="new-password" style="width:16rem;">
+  <button type="submit" class="btn">Save</button>
+  {% if community_set %}<button type="submit" class="btn secondary" name="action" value="remove">Remove</button>{% endif %}
+</form>
+{% if let Some(e) = community_error %}<p class="errorlist">{{ e }}</p>{% endif %}
+
+{% endblock %}

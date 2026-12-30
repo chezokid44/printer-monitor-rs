@@ -59,7 +59,7 @@ Constraints learned from running it:
   there is no separate admin tier). Gate handlers with `require_printer_editor` or
   `require_manager`, and default new privileged pages to `require_manager`.
 - `serve` runs scheduled scans itself (`spawn_scheduler_task` in `server.rs`); the interval is an
-  `app_settings` row edited on the Schedule page. Don't add external timers back.
+  `app_settings` row edited on the Settings page. Don't add external timers back.
 - DB writes happen on the calling task/request, not inside concurrently
   spawned per-printer poll tasks (avoids SQLite write contention) — see
   `run_poll` in `src/poll.rs` for the established pattern before changing it.

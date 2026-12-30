@@ -543,11 +543,19 @@ pub async fn run_poll(db: &Db, only_ids: Option<&[i64]>, include_disabled: bool,
         }
     }
 
+    let default_profile = db.default_snmp_community().await?.map(SnmpCredentialProfile::default_community);
+
     let semaphore = Arc::new(tokio::sync::Semaphore::new(cfg.concurrency.max(1)));
     let mut tasks = Vec::with_capacity(printers.len());
     for printer in printers.into_iter() {
         let sem = semaphore.clone();
-        let profiles = printer_profiles.get(&printer.id).cloned().unwrap_or_default();
+        let profiles = if printer.snmp_disabled {
+            Vec::new()
+        } else {
+            // A printer's own profiles replace the default, rather than
+            // being tried alongside it.
+            printer_profiles.remove(&printer.id).unwrap_or_else(|| default_profile.iter().cloned().collect())
+        };
         let cfg = cfg.clone();
         tasks.push(tokio::spawn(async move {
             let _permit = sem.acquire().await.expect("semaphore closed");
