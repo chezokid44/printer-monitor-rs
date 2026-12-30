@@ -2,9 +2,10 @@
 {% block head_title %}{{ printer_name }} report - Printer Monitor{% endblock %}
 {% block content %}
 
-<p><a href="/">&larr; Back to dashboard</a></p>
-<h1 style="margin-bottom:0.2rem;">{{ printer_name }}{% if !status_label.is_empty() %} <span class="badge {{ status_label }}" style="vertical-align:middle;">{{ status_label }}</span>{% endif %}</h1>
-<p class="muted">
+<div class="report">
+<p style="margin:0;"><a href="/">&larr; Back to dashboard</a></p>
+<h1 style="margin:0.4rem 0 0.2rem;">{{ printer_name }}{% if !status_label.is_empty() %} <span class="badge {{ status_label }}" style="vertical-align:middle;">{{ status_label }}</span>{% endif %}</h1>
+<p class="muted" style="margin:0;">
   {{ printer_ip }}{% if !site_path.is_empty() %} &middot; {% for l in site_path %}{% if !loop.first %} &rsaquo; {% endif %}<a href="{{ l.url }}">{{ l.name }}</a>{% endfor %}{% endif %}{% if !printer_location.is_empty() %} &middot; {{ printer_location }}{% endif %}
   {% if let Some(by) = added_by_username %} &middot; added by {{ by }}{% endif %}
 </p>
@@ -21,7 +22,7 @@
 <p><strong>{{ notice }}</strong></p>
 {% endif %}
 
-<div style="margin:1rem 0;">
+<div style="margin:0.75rem 0;">
   <a class="btn" href="/printers/{{ printer_id }}/report.csv">Download CSV report</a>
   {% if is_deleted %}
     {% if can_manage %}
@@ -45,7 +46,6 @@
   {% endif %}
 </div>
 
-<div class="section-title">Printer information</div>
 {% if let Some(d) = details %}
 <table class="facts">
     <tr><th>Last updated</th><td>{{ d.as_of }}</td></tr>
@@ -55,7 +55,6 @@
     <tr><th>Operational state</th><td>{% if d.operational_state.is_empty() %}<span class="muted">Not reported</span>{% else %}{{ d.operational_state }}{% endif %}</td></tr>
     <tr><th>Current status</th><td>{% if d.status.is_empty() %}<span class="muted">Not reported</span>{% else %}{{ d.status }}{% endif %}</td></tr>
     <tr><th>Error condition</th><td>{% for p in d.problems %}<div>{{ p }}</div>{% endfor %}{% if d.problems.is_empty() %}<span class="muted">None reported</span>{% endif %}</td></tr>
-    {% if !d.make.is_empty() %}<tr><th>Make</th><td>{{ d.make }}</td></tr>{% endif %}
     <tr><th>Model</th><td>{% if d.model.is_empty() %}<span class="muted">Not reported</span>{% else %}{{ d.model }}{% endif %}</td></tr>
     <tr><th>Colour</th><td>{% if d.color.is_empty() %}<span class="muted">Not reported</span>{% else %}{{ d.color }}{% endif %}</td></tr>
     <tr><th>Duplex</th><td>{% if d.duplex.is_empty() %}<span class="muted">Not reported</span>{% else %}{{ d.duplex }}{% endif %}</td></tr>
@@ -70,9 +69,9 @@
 <p class="muted">Nothing yet: this printer hasn't answered over SNMP or IPP.</p>
 {% endif %}
 
-<div class="section-title">Toner and paper</div>
-{% if let Some(d) = details %}
-<div class="panel">
+<details class="panel" id="suppliesPanel">
+  <summary>Toner and paper{% if let Some(d) = details %}{% if d.attention > 0 %}<span class="badge offline">{{ d.attention }} low, empty or faulty</span>{% endif %}{% endif %}</summary>
+  {% if let Some(d) = details %}
   <h3>Toner and supplies</h3>
   {% if d.supplies.is_empty() %}<p class="muted">Not reported.</p>{% else %}
   <table>
@@ -96,12 +95,12 @@
     {% endfor %}
   </table>
   {% endif %}
-</div>
-{% else %}
-<p class="muted">Nothing yet.</p>
-{% endif %}
+  {% else %}
+  <p class="muted">Nothing yet.</p>
+  {% endif %}
+</details>
 
-<details class="panel" id="historyPanel" style="margin-top:1.75rem;">
+<details class="panel" id="historyPanel">
   <summary>Supply level history</summary>
   {% if has_chart_data %}
     <canvas id="supplyHistoryChart" height="90"></canvas>
@@ -134,6 +133,8 @@
 </details>
 {% endif %}
 
+</div>
+
 <script id="chart-data" type="application/json">{{ chart_data_json|safe }}</script>
 <script>
 (function() {
@@ -156,6 +157,7 @@
       options: { scales: { y: { min: 0, max: 100, title: { display: true, text: '%' } } } },
     });
   });
+  panel('suppliesPanel', () => {});
   if (document.getElementById('pollsPanel')) panel('pollsPanel', () => {});
 })();
 </script>

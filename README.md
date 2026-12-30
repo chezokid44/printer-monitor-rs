@@ -266,7 +266,8 @@ normal scans (SNMP first, with IPP filling any gaps) and shows the last scan the
 time. Printers differ in what they report; missing values say "Not reported". There's no standard place for
 the firmware version, so it's taken from the ENTITY-MIB, or else from the printer's description text.
 
-The supply level history is collapsed until clicked. So are the recent polls, which only managers see.
+Toner and paper, the supply level history and the recent polls (managers only) are collapsed until clicked. A
+badge on the toner and paper heading counts anything low, empty or faulty.
 
 ## Live SNMP/IPP logs + retention
 

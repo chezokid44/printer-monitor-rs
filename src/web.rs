@@ -388,7 +388,7 @@ struct PrinterReportTemplate {
 struct DetailsView {
     /// When these were read -- not necessarily the latest poll, if that failed.
     as_of: String,
-    make: String,
+    /// Including the make.
     model: String,
     serial: String,
     firmware: String,
@@ -405,6 +405,8 @@ struct DetailsView {
     snmp_version: String,
     supplies: Vec<SupplyView>,
     trays: Vec<TrayView>,
+    /// How many of the supplies and trays are low, empty or faulty.
+    attention: usize,
 }
 
 struct SupplyView {
@@ -438,10 +440,10 @@ async fn load_details(db: &Db, printer_id: i64) -> Result<Option<DetailsView>, D
     let Some(poll) = db.last_answered_poll(printer_id).await? else { return Ok(None) };
     let d = PrinterDetails::from_raw(poll.raw_snmp.as_ref()).or(PrinterDetails::from_raw(poll.raw_ipp.as_ref()));
     let supplies = db.supplies_for_poll_ids(&[poll.id]).await?.remove(&poll.id).unwrap_or_default();
-    Ok(Some(DetailsView {
+    let mut view = DetailsView {
+        attention: 0,
         as_of: format!("{} UTC", fmt_ts(&poll.polled_at)),
-        make: d.make,
-        model: d.model,
+        model: details::make_and_model(&d.make, &d.model),
         serial: d.serial,
         firmware: d.firmware,
         operational_state: capitalize(&d.operational_state),
@@ -483,7 +485,9 @@ async fn load_details(db: &Db, printer_id: i64) -> Result<Option<DetailsView>, D
             .iter()
             .map(|t| TrayView { name: t.name.clone(), media: t.media.clone(), level: t.level_text(), empty: t.is_empty(), fault: t.fault })
             .collect(),
-    }))
+    };
+    view.attention = view.supplies.iter().filter(|s| s.low).count() + view.trays.iter().filter(|t| t.empty || t.fault).count();
+    Ok(Some(view))
 }
 
 #[derive(Deserialize, Default)]
