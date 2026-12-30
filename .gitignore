@@ -1,7 +1,7 @@
 /target
-Cargo.lock
 *.db
 *.sqlite3
 .env
 /packaging/linux/build
 *.deb
+/dist

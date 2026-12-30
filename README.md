@@ -138,9 +138,9 @@ account around it.
 ### Linux (systemd, via a .deb package)
 
 1. `cargo build --release` on (or targeting) the Debian/Ubuntu system you're deploying to.
-2. `./packaging/linux/build-deb.sh` -- builds `printer-monitor_0.2.0_<arch>.deb` next to the project
+2. `./packaging/linux/build-deb.sh` -- builds `printer-monitor_<version>_<arch>.deb` next to the project
    root (needs `dpkg-deb`, which ships with `dpkg` on every Debian-family system).
-3. `sudo apt install ./printer-monitor_0.2.0_<arch>.deb` (or `sudo dpkg -i ...`).
+3. `sudo apt install ./printer-monitor_<version>_<arch>.deb` (or `sudo dpkg -i ...`).
 
 The package creates a dedicated `printer-monitor` system user, installs to `/opt/printer-monitor`,
 writes `/etc/printer-monitor/.env` with generated secrets, creates a first Manager account, enables
@@ -171,6 +171,14 @@ binary has not yet been installed through the package.
   restart** -- set this for anything beyond a quick local check.
 - `BIND_ADDR` -- defaults to `0.0.0.0:8000`; overridable per-run with `serve --bind`.
 - `POLL_CONCURRENCY` -- defaults to 10; overridable per-run with `poll --concurrency`.
+
+### Release files
+
+`./packaging/build-release.sh` builds both zips and `SHA256SUMS.txt` into `dist/`. GitHub does the
+same (`.github/workflows/release-build.yml`) when a pull request that raises the version in
+`Cargo.toml` is approved, and again when it's merged; run it by hand from **Actions > Release build >
+Run workflow**. Download the files from the bottom of the run's page and attach them to the release.
+Use the merge build for that, as it's exactly what's on `main`.
 
 ## Roles
 
