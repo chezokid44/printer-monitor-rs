@@ -84,7 +84,13 @@
   details.panel summary .badge { margin-left: 0.5rem; }
   .panel table { box-shadow: none; border: 1px solid #eef0f3; }
   .panel h3:first-child { margin-top: 0; }
-  table.facts th { width: 12rem; }
+  table.facts { border: 1px solid #cbd5e1; border-radius: 4px; margin-bottom: 1rem; }
+  table.facts th, table.facts td { padding: 0.24rem 0.75rem; border: 0; font-size: 0.88rem; line-height: 1.35; vertical-align: top; }
+  table.facts th { width: 12rem; background: none; color: inherit; }
+  table.facts tr:nth-child(odd) { background: #eef1f5; }
+  .report .panel { padding: 0.65rem 1rem; margin-bottom: 0.75rem; }
+  .report details.panel summary { font-size: 1rem; }
+  .report details.panel[open] summary { margin-bottom: 0.75rem; }
   .panel h3 { font-size: 0.95rem; margin: 1.25rem 0 0.5rem; }
   .muted { color: #64748b; font-size: 0.85rem; }
   .log-lines { background: #0f172a; color: #cbd5e1; border-radius: 10px; padding: 0.9rem 1rem; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.82rem; line-height: 1.5; max-height: 60vh; overflow-y: auto; margin-bottom: 1rem; }

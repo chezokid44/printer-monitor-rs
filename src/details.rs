@@ -115,6 +115,15 @@ impl PrinterDetails {
     }
 }
 
+/// Some printers repeat the make at the start of the model.
+pub fn make_and_model(make: &str, model: &str) -> String {
+    if model.to_lowercase().starts_with(&make.to_lowercase()) {
+        model.to_string()
+    } else {
+        format!("{make} {model}").trim().to_string()
+    }
+}
+
 pub fn uptime_text(secs: i64) -> String {
     let (days, hours, minutes) = (secs / 86400, secs % 86400 / 3600, secs % 3600 / 60);
     if days > 0 {
@@ -526,6 +535,14 @@ mod tests {
         let ipp = PrinterDetails { make: "Acme".into(), model: "Laser 9".into(), serial: "S2".into(), ..Default::default() };
         let merged = snmp.or(ipp);
         assert_eq!((merged.make.as_str(), merged.model.as_str(), merged.serial.as_str()), ("Acme", "Laser 9", "S1"));
+    }
+
+    #[test]
+    fn the_make_is_shown_once() {
+        assert_eq!(make_and_model("Acme", "Laser 9"), "Acme Laser 9");
+        assert_eq!(make_and_model("ACME", "Acme Laser 9"), "Acme Laser 9");
+        assert_eq!(make_and_model("", "Acme Laser 9"), "Acme Laser 9");
+        assert_eq!(make_and_model("Acme", ""), "Acme");
     }
 
     #[test]
