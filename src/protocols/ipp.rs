@@ -74,6 +74,12 @@ pub const DEFAULT_REQUESTED_ATTRIBUTES: &[&str] = &[
     "marker-low-levels",
 ];
 
+/// Extras for the report page's printer details (PWG 5100.9/5100.13). Asked
+/// for in a request of their own, so that a printer which rejects them still
+/// answers the main one.
+pub const DETAIL_ATTRIBUTES: &[&str] =
+    &["printer-device-id", "printer-serial-number", "printer-alert-description", "printer-input-tray"];
+
 pub fn printer_state_name(code: i64) -> &'static str {
     match code {
         3 => "idle",

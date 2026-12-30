@@ -936,6 +936,18 @@ impl Db {
         rows.iter().map(|r| self.row_to_poll_result(r)).collect()
     }
 
+    /// The newest poll in which the printer answered over SNMP or IPP, so its
+    /// last known details can be shown even while it's offline.
+    pub async fn last_answered_poll(&self, printer_id: i64) -> Result<Option<PollResult>, DbError> {
+        let sql = format!(
+            "SELECT {} FROM poll_results WHERE printer_id = ? AND (raw_snmp IS NOT NULL OR raw_ipp IS NOT NULL) \
+             ORDER BY polled_at DESC LIMIT 1",
+            Self::POLL_RESULT_COLUMNS
+        );
+        let row = sqlx::query(&sql).bind(printer_id).fetch_optional(&self.pool).await?;
+        row.map(|r| self.row_to_poll_result(&r)).transpose()
+    }
+
     pub async fn printer_poll_counts(&self, printer_id: i64) -> Result<(i64, i64), DbError> {
         let row = sqlx::query(
             "SELECT COUNT(*) AS total, COUNT(CASE WHEN online = 1 THEN 1 END) AS online_count \

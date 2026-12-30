@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 use serde_json::json;
 
 use crate::db::{Db, DbError};
+use crate::details;
 use crate::models::{
     ConnectivityMethodChoice, LogLevel, LogSource, NewLogEntry, NewPollResult, NewSupplyLevel, Printer, SnmpCredentialProfile,
     SnmpVersionChoice,
@@ -262,6 +263,10 @@ async fn poll_snmp(printer: &Printer, profile: &SnmpCredentialProfile, cfg: &Pol
     raw.insert("marker_supplies".to_string(), serde_json::Value::Object(marker_supplies));
     let supplies = assemble_snmp_supplies(&supply_rows);
 
+    // hrPrinterStatus rows are indexed by the printer's hrDeviceIndex.
+    let device = status_rows.first().and_then(|(oid, _)| oid.rsplit('.').next());
+    raw.insert("details".to_string(), json!(details::from_snmp(&mut client, device).await));
+
     Ok(SnmpPollOutcome { raw: serde_json::Value::Object(raw), status_code, status_message, supplies })
 }
 
@@ -287,6 +292,10 @@ async fn poll_ipp(printer: &Printer, cfg: &PollingConfig) -> Result<IppPollOutco
     for (k, v) in &flat {
         raw.insert(k.clone(), jsonify_ipp_attr(v));
     }
+
+    let mut detail_attrs = client.get_printer_attributes_flat(Some(ipp::DETAIL_ATTRIBUTES)).await.unwrap_or_default();
+    detail_attrs.extend(flat.clone());
+    raw.insert("details".to_string(), json!(details::from_ipp(&detail_attrs)));
 
     let mut status_code = String::new();
     let mut status_message = String::new();

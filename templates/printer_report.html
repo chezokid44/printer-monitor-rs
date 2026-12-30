@@ -50,6 +50,51 @@
   {% endif %}
 </div>
 
+<details class="panel">
+  <summary>Printer details{% if let Some(d) = details %}{% if !d.problems.is_empty() %}<span class="badge offline">{{ d.problems.len() }} reported</span>{% endif %}{% endif %}</summary>
+  {% if let Some(d) = details %}
+  <p class="muted">As reported by the printer at {{ d.as_of }}.</p>
+  <table class="facts">
+    {% if !d.make.is_empty() %}
+    <tr><th>Make</th><td>{{ d.make }}</td></tr>
+    <tr><th>Model</th><td>{{ d.model }}</td></tr>
+    {% else %}
+    <tr><th>Make and model</th><td>{% if d.model.is_empty() %}<span class="muted">Not reported</span>{% else %}{{ d.model }}{% endif %}</td></tr>
+    {% endif %}
+    <tr><th>Serial number</th><td>{% if d.serial.is_empty() %}<span class="muted">Not reported</span>{% else %}{{ d.serial }}{% endif %}</td></tr>
+    <tr><th>Uptime</th><td>{% if d.uptime.is_empty() %}<span class="muted">Not reported</span>{% else %}{{ d.uptime }}{% endif %}</td></tr>
+    {% if !d.display.is_empty() %}<tr><th>Printer display</th><td>{{ d.display }}</td></tr>{% endif %}
+    <tr><th>Errors and alerts</th><td>{% for p in d.problems %}<div>{{ p }}</div>{% endfor %}{% if d.problems.is_empty() %}<span class="muted">None reported</span>{% endif %}</td></tr>
+  </table>
+
+  <h3>Toner and supplies</h3>
+  {% if d.supplies.is_empty() %}<p class="muted">Not reported.</p>{% else %}
+  <table>
+    <tr><th>Supply</th><th>Level</th></tr>
+    {% for s in d.supplies %}
+    <tr><td>{{ s.name }}</td><td>{{ s.level }}{% if s.low %} <span class="badge offline">low</span>{% endif %}</td></tr>
+    {% endfor %}
+  </table>
+  {% endif %}
+
+  <h3>Paper trays</h3>
+  {% if d.trays.is_empty() %}<p class="muted">Not reported.</p>{% else %}
+  <table>
+    <tr><th>Tray</th><th>Paper</th><th>Level</th></tr>
+    {% for t in d.trays %}
+    <tr>
+      <td>{{ t.name }}{% if t.fault %} <span class="badge offline">problem</span>{% endif %}</td>
+      <td>{% if t.media.is_empty() %}<span class="muted">Not reported</span>{% else %}{{ t.media }}{% endif %}</td>
+      <td>{% if t.empty %}<span class="badge offline">empty</span>{% else %}{{ t.level }}{% endif %}</td>
+    </tr>
+    {% endfor %}
+  </table>
+  {% endif %}
+  {% else %}
+  <p class="muted">Nothing yet: this printer hasn't answered over SNMP or IPP.</p>
+  {% endif %}
+</details>
+
 <div class="chart-box">
   <div class="section-title" style="margin-top:0;">Supply level history</div>
   {% if has_chart_data %}

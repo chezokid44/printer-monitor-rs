@@ -30,7 +30,8 @@ use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use serde::Deserialize;
 
 use crate::crypto;
-use crate::db::{Db, DELETED_PRINTER_RETENTION_DAYS};
+use crate::db::{Db, DbError, DELETED_PRINTER_RETENTION_DAYS};
+use crate::details::{self, PrinterDetails};
 use crate::models::{LogLevel, LogSource, NewLogEntry, PrinterInput, Role, SnmpCredentialProfile, SnmpVersionChoice, User};
 use crate::poll::{self, PollingConfig};
 
@@ -363,6 +364,73 @@ struct PrinterReportTemplate {
     deleted_at_display: Option<String>,
     purge_at_display: Option<String>,
     scan_notice: Option<&'static str>,
+    details: Option<DetailsView>,
+}
+
+/// The collapsed "Printer details" section.
+struct DetailsView {
+    /// When these were read -- not necessarily the latest poll, if that failed.
+    as_of: String,
+    make: String,
+    model: String,
+    serial: String,
+    uptime: String,
+    display: String,
+    problems: Vec<String>,
+    supplies: Vec<SupplyView>,
+    trays: Vec<TrayView>,
+}
+
+struct SupplyView {
+    name: String,
+    level: String,
+    low: bool,
+}
+
+struct TrayView {
+    name: String,
+    media: String,
+    level: String,
+    empty: bool,
+    fault: bool,
+}
+
+async fn load_details(db: &Db, printer_id: i64) -> Result<Option<DetailsView>, DbError> {
+    let Some(poll) = db.last_answered_poll(printer_id).await? else { return Ok(None) };
+    let d = PrinterDetails::from_raw(poll.raw_snmp.as_ref()).or(PrinterDetails::from_raw(poll.raw_ipp.as_ref()));
+    let supplies = db.supplies_for_poll_ids(&[poll.id]).await?.remove(&poll.id).unwrap_or_default();
+    Ok(Some(DetailsView {
+        as_of: format!("{} UTC", fmt_ts(&poll.polled_at)),
+        make: d.make,
+        model: d.model,
+        serial: d.serial,
+        uptime: d.uptime_secs.map(details::uptime_text).unwrap_or_default(),
+        display: d.display,
+        problems: d.problems,
+        supplies: supplies
+            .into_iter()
+            .map(|s| SupplyView {
+                level: match (s.level_percent, s.current_level) {
+                    (Some(pct), _) => format!("{pct:.0}%"),
+                    (None, Some(-3)) => "Some left (amount not reported)".to_string(),
+                    _ => "Not reported".to_string(),
+                },
+                low: s.level_percent.is_some_and(|pct| pct < LOW_SUPPLY_THRESHOLD),
+                name: if !s.name.is_empty() {
+                    s.name
+                } else if !s.colorant.is_empty() {
+                    s.colorant
+                } else {
+                    format!("Supply {}", s.index)
+                },
+            })
+            .collect(),
+        trays: d
+            .trays
+            .iter()
+            .map(|t| TrayView { name: t.name.clone(), media: t.media.clone(), level: t.level_text(), empty: t.is_empty(), fault: t.fault })
+            .collect(),
+    }))
 }
 
 #[derive(Deserialize, Default)]
@@ -393,6 +461,10 @@ async fn printer_report(State(state): State<AppState>, jar: SignedCookieJar, Pat
     let printer = match db.get_printer(id).await {
         Ok(Some(p)) => p,
         Ok(None) => return (StatusCode::NOT_FOUND, "printer not found").into_response(),
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, format!("database error: {e}")).into_response(),
+    };
+    let details = match load_details(db, id).await {
+        Ok(d) => d,
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, format!("database error: {e}")).into_response(),
     };
     let is_deleted = printer.is_deleted();
@@ -468,6 +540,7 @@ async fn printer_report(State(state): State<AppState>, jar: SignedCookieJar, Pat
         is_deleted,
         deleted_at_display,
         purge_at_display,
+        details,
         scan_notice: match q.scan.as_str() {
             "done" => Some("Scan finished. The newest entry under Recent polls shows the result."),
             "busy" => Some("A scan of this printer is already running. Refresh in a few seconds to see the result."),

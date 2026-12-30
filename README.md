@@ -206,6 +206,14 @@ Both actions are recorded on the Logs page with the user's name.
 Version 0.1.0 polled from a systemd timer or Windows scheduled task instead; the installers remove
 those on upgrade. If you run `poll` from your own cron job, remove it or set the schedule to 0.
 
+## Printer details
+
+Each printer's report page has a **Printer details** section, collapsed until clicked: make, model,
+serial number, uptime, the text on the printer's display, current errors and alerts, toner/supply
+levels and paper trays. It's read during normal scans (SNMP first, with IPP filling any gaps) and
+shows the last scan the printer answered, with its time. Printers differ in what they report; missing
+values say "Not reported".
+
 ## Live SNMP/IPP logs + retention
 
 Managers get a **Logs** page (nav bar, or `/logs`) showing the diagnostic log lines `poll.rs`

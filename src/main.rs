@@ -22,6 +22,7 @@
 
 mod crypto;
 mod db;
+mod details;
 mod models;
 mod poll;
 mod protocols;

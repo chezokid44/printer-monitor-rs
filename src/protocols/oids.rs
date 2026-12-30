@@ -24,6 +24,9 @@ pub fn hr_printer_status_name(code: i64) -> &'static str {
     }
 }
 
+/// hrDeviceDescr: for the printer's own row, normally its make and model.
+pub const HR_DEVICE_DESCR: &str = "1.3.6.1.2.1.25.3.2.1.3";
+
 pub const HR_DEVICE_STATUS: &str = "1.3.6.1.2.1.25.3.2.1.5";
 
 pub fn hr_device_status_name(code: i64) -> &'static str {
@@ -36,6 +39,19 @@ pub fn hr_device_status_name(code: i64) -> &'static str {
         _ => "unrecognized",
     }
 }
+
+// Printer MIB (RFC 3805) columns behind the report page's printer details.
+pub const PRT_SERIAL_NUMBER: &str = "1.3.6.1.2.1.43.5.1.1.17";
+pub const PRT_INPUT_UNIT: &str = "1.3.6.1.2.1.43.8.2.1.8";
+pub const PRT_INPUT_CAPACITY: &str = "1.3.6.1.2.1.43.8.2.1.9";
+pub const PRT_INPUT_LEVEL: &str = "1.3.6.1.2.1.43.8.2.1.10";
+pub const PRT_INPUT_STATUS: &str = "1.3.6.1.2.1.43.8.2.1.11";
+pub const PRT_INPUT_MEDIA: &str = "1.3.6.1.2.1.43.8.2.1.12";
+pub const PRT_INPUT_NAME: &str = "1.3.6.1.2.1.43.8.2.1.13";
+pub const PRT_INPUT_DESCRIPTION: &str = "1.3.6.1.2.1.43.8.2.1.18";
+pub const PRT_CONSOLE_TEXT: &str = "1.3.6.1.2.1.43.16.5.1.2";
+pub const PRT_ALERT_SEVERITY: &str = "1.3.6.1.2.1.43.18.1.1.2";
+pub const PRT_ALERT_DESCRIPTION: &str = "1.3.6.1.2.1.43.18.1.1.8";
 
 /// Printer MIB prtMarkerSuppliesTable (RFC 3805).
 pub const PRT_MARKER_SUPPLIES_TABLE: &str = "1.3.6.1.2.1.43.11.1.1";
