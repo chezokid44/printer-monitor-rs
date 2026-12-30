@@ -8,8 +8,8 @@ Debian / Ubuntu
 Copy the login and keys it prints (also saved in
 /etc/printer-monitor/setup-code.txt), then open http://<this host>:8000/
 
-This installs printer-monitor.service (the dashboard) and
-printer-monitor-poll.timer (polls printers every 5 minutes).
+This installs printer-monitor.service, which runs the dashboard and scans
+printers every 5 minutes. Change that on the dashboard's Schedule page.
 
 Uninstall: sudo apt remove printer-monitor   (keeps the database and keys)
            sudo apt purge printer-monitor    (deletes everything)
@@ -22,7 +22,5 @@ printer_monitor is one self-contained program with no dependencies:
    CREDENTIAL_ENCRYPTION_KEY, each to the output of: openssl rand -base64 32
 2. ./printer_monitor create-user --username admin --role manager
 3. ./printer_monitor serve
-4. Run "./printer_monitor poll" from that folder every few minutes, e.g. with
-   cron.
 
 The dashboard is plain HTTP on port 8000, so keep it on a trusted network.

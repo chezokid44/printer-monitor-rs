@@ -47,6 +47,17 @@ impl Default for PollingConfig {
     }
 }
 
+impl PollingConfig {
+    /// The defaults, with `POLL_CONCURRENCY` applied if it's set.
+    pub fn from_env() -> Self {
+        let mut cfg = Self::default();
+        if let Ok(c) = std::env::var("POLL_CONCURRENCY").unwrap_or_default().parse() {
+            cfg.concurrency = c;
+        }
+        cfg
+    }
+}
+
 fn truncate_chars(s: &str, n: usize) -> String {
     s.chars().take(n).collect()
 }

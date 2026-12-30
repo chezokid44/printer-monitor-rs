@@ -40,8 +40,6 @@ cp migrations/mysql/*.sql "$STAGE/opt/printer-monitor/migrations/mysql/"
 cp -r templates/. "$STAGE/opt/printer-monitor/templates/"
 install -m 644 .env.example "$STAGE/etc/printer-monitor/.env.example"
 install -m 644 packaging/linux/printer-monitor.service "$STAGE/lib/systemd/system/printer-monitor.service"
-install -m 644 packaging/linux/printer-monitor-poll.service "$STAGE/lib/systemd/system/printer-monitor-poll.service"
-install -m 644 packaging/linux/printer-monitor-poll.timer "$STAGE/lib/systemd/system/printer-monitor-poll.timer"
 
 cat > "$STAGE/DEBIAN/control" <<EOF
 Package: $PKG_NAME
@@ -56,8 +54,7 @@ Description: Printer fleet monitor over SNMP and IPP
  Polls a fleet of network printers over hand-rolled SNMPv1/v2c/v3 and IPP
  clients, stores results in SQLite or MySQL, and serves a login-gated web
  dashboard with per-printer reports and CSV export. Installs as a systemd
- service (printer-monitor.service) plus a polling timer
- (printer-monitor-poll.timer).
+ service (printer-monitor.service), which also scans on a schedule.
 EOF
 
 install -m 755 packaging/linux/postinst "$STAGE/DEBIAN/postinst"

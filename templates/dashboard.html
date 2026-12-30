@@ -63,7 +63,7 @@
   </tr>
   {% endfor %}
   {% if printers.is_empty() %}
-  <tr><td colspan="5" class="muted">No printers yet.{% if can_manage %} <a href="/printers/add">Add one</a>.{% endif %}</td></tr>
+  <tr><td colspan="5" class="muted">No printers yet.{% if can_edit_printers %} <a href="/printers/add">Add one</a>.{% endif %}</td></tr>
   {% endif %}
 </table>
 

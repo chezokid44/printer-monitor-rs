@@ -36,11 +36,14 @@ EOF
             chmod 640 "$ENV_FILE"
         fi
 
+        # 0.1.0 polled from a separate timer; the service does it now. dpkg has
+        # already removed the unit files, but not the link that enabled them.
+        systemctl stop printer-monitor-poll.timer >/dev/null 2>&1 || true
+        rm -f /etc/systemd/system/timers.target.wants/printer-monitor-poll.timer
+
         systemctl daemon-reload || true
         systemctl enable printer-monitor.service >/dev/null 2>&1 || true
-        systemctl enable printer-monitor-poll.timer >/dev/null 2>&1 || true
         systemctl restart printer-monitor.service || true
-        systemctl restart printer-monitor-poll.timer || true
 
         if [ "$NEW_INSTALL" = "1" ]; then
             ADMIN_PASS="$(head -c16 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c20)"
@@ -67,7 +70,6 @@ EOF
             echo "==================================================================="
             echo " Printer Monitor installed and started."
             echo "   Web service:   systemctl status printer-monitor.service"
-            echo "   Polling timer: systemctl status printer-monitor-poll.timer"
             echo "   Dashboard:     http://<this host>:8000/"
             echo "==================================================================="
             echo "COPY THESE NOW -- also saved, root-readable only, to $SETUP_CODE_FILE:"

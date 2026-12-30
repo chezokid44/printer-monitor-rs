@@ -30,7 +30,7 @@
   </p>
   <p>
     <label style="display:block;">SNMP credential profile(s)</label>
-    <span class="muted">Check every profile this printer might accept. Some printers only accept one specific SNMPv3 auth/privacy combination (e.g. SHA1+AES vs. MD5+DES) because that's hard-coded on the device, so if you're not sure which one, check them all -- during polling they're tried in "try order" until one works, and every attempt (success or failure) shows up on the <a href="/logs">Logs</a> page. Leave all unchecked to skip SNMP for this printer. Add a profile on the "Add SNMP profile" page first if none exist yet.</span>
+    <span class="muted">Check every profile this printer might accept. Some printers only accept one specific SNMPv3 auth/privacy combination (e.g. SHA1+AES vs. MD5+DES) because that's hard-coded on the device, so if you're not sure which one, check them all -- during polling they're tried in "try order" until one works, and every attempt (success or failure) shows up on the {% if can_manage %}<a href="/logs">Logs</a>{% else %}Logs{% endif %} page. Leave all unchecked to skip SNMP for this printer. Add a profile on the "Add SNMP profile" page first if none exist yet.</span>
     <table style="margin-top:0.5em;">
       <thead><tr><th>Use</th><th>Profile</th><th>Try order</th></tr></thead>
       <tbody>

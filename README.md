@@ -82,7 +82,6 @@ packaging/
   linux/build-deb.sh              Assembles printer-monitor_<ver>_<arch>.deb from a release build
   linux/postinst, prerm, postrm    .deb maintainer scripts (user/secrets/service setup, teardown)
   linux/printer-monitor.service    systemd unit for the web dashboard
-  linux/printer-monitor-poll.{service,timer}   systemd timer for periodic polling
 ```
 
 There's no ORM and no `sqlx::migrate!`/schema-tracking table: every `CREATE TABLE`/`CREATE INDEX`
@@ -100,8 +99,8 @@ every startup. If the schema ever needs a second version, add `0002_*.sql` to *b
    cargo run -- create-user --username alice --role manager
    ```
    (omit `--password` to be prompted for one without it echoing to the terminal.)
-4. `cargo run -- serve` and open `http://<bind-addr>/`, or `cargo run -- poll` to run one polling
-   pass (point this at a cron job / systemd timer for continuous monitoring).
+4. `cargo run -- serve` and open `http://<bind-addr>/`. It scans every printer on the schedule set on
+   the Schedule page (every 5 minutes by default). `cargo run -- poll` runs one extra pass by hand.
 
 ## Running as a service
 
@@ -122,7 +121,7 @@ admin account with that username already exists, nothing is regenerated and the 
    .\install-windows.ps1
    ```
    This copies everything into `%ProgramFiles%\PrinterMonitor`, generates `.env`, registers and
-   starts the **PrinterMonitor** Windows service (auto-start, `LocalSystem`), schedules a poll every 5 minutes (**PrinterMonitorPoll** task), creates a first
+   starts the **PrinterMonitor** Windows service (auto-start, `LocalSystem`), creates a first
    Manager account, and ends by printing the setup code -- the encryption/session keys and the
    first login -- to the console (also saved to `setup-code.txt` in the install directory).
    Re-running the script later (e.g. to upgrade the exe) reuses the existing `.env` and database and
@@ -145,8 +144,7 @@ account around it.
 
 The package creates a dedicated `printer-monitor` system user, installs to `/opt/printer-monitor`,
 writes `/etc/printer-monitor/.env` with generated secrets, creates a first Manager account, enables
-and starts **`printer-monitor.service`** (the web dashboard) and **`printer-monitor-poll.timer`**
-(runs `poll` every 5 minutes via `printer-monitor-poll.service`), and prints the same kind of setup
+and starts **`printer-monitor.service`** (the web dashboard and scheduled scans), and prints the same kind of setup
 code the Windows installer does -- also saved, root-readable only, to
 `/etc/printer-monitor/setup-code.txt`. `sudo apt remove printer-monitor` stops the service but keeps
 the database/secrets; `sudo apt purge printer-monitor` deletes everything, including the dedicated
@@ -176,13 +174,37 @@ binary has not yet been installed through the package.
 
 ## Roles
 
-Two roles, same as the Django version's Managers/Viewers groups, just modelled as a plain `role`
-column instead of Django auth Groups: **Manager** (can add printers, SNMP credential profiles, and
-users) and **Viewer** (read-only dashboard/report access). There's no public sign-up; accounts are
+Three roles, stored in a plain `role` column on the user:
+
+| | Viewer | Operator | Manager |
+|---|---|---|---|
+| Dashboard, printer reports, CSV export | yes | yes | yes |
+| Add, edit and scan printers | - | yes | yes |
+| Delete and restore printers | - | - | yes |
+| Users, SNMP profiles, schedule, logs | - | - | yes |
+
+An Operator never sees SNMP credentials, but can choose which profile a printer uses and what address
+it's polled at. Someone who points a printer entry at a machine they control could capture an
+SNMPv1/v2c community string that way, so give the role only to people you'd trust with those.
+
+There's no public sign-up; accounts are
 created by an existing Manager from the "Add user" page, or via `create-user` for the first one.
 
 Because there's no Django-admin equivalent in this version, SNMP credential profiles -- which the
 Python build managed from `/admin/` -- get their own manager-only "Add SNMP profile" page instead.
+
+## Scanning: schedule and "Scan now"
+
+The `serve` process scans every enabled printer itself. Managers set how often on the **Schedule**
+page (1 minute to 1 week, or 0 to turn automatic scans off; the default is 5 minutes). Changes apply
+within a few seconds, without a restart. The setting and the last scan time are in the database, so
+they survive restarts, and several `serve` processes sharing one database won't scan twice.
+
+**Scan now** on a printer's report page (Managers and Operators) scans just that printer immediately, even if it's disabled.
+Both actions are recorded on the Logs page with the user's name.
+
+Version 0.1.0 polled from a systemd timer or Windows scheduled task instead; the installers remove
+those on upgrade. If you run `poll` from your own cron job, remove it or set the schedule to 0.
 
 ## Live SNMP/IPP logs + retention
 
@@ -192,8 +214,8 @@ the error message if it failed), IPP success/failure likewise, and a line markin
 finished. It's filterable by printer and by level (all / warnings & errors / errors only), and
 **live**: `/logs/stream` is a Server-Sent-Events endpoint that re-checks the database every 2
 seconds for lines newer than the last one shown and pushes them straight into the page -- no
-refresh needed. "Live" here means live *relative to how often `poll` actually runs* (every few
-minutes via cron/systemd timer/Task Scheduler, not continuously) -- the page sits quiet between
+refresh needed. "Live" here means live *relative to how often printers are scanned* (on the
+schedule above, not continuously) -- the page sits quiet between
 poll cycles and updates within a couple of seconds of the next one landing, which is as live as
 the underlying data gets.
 
@@ -206,7 +228,7 @@ the dashboard and per-printer reports), which still accumulate indefinitely, sam
 version.
 
 Only Managers can view or change any of this ("admins" in this app's vocabulary are Managers --
-there's no separate admin role). Viewers don't get a Logs link and `/logs`/`/logs/stream` reject
+there's no separate admin role). Viewers and Operators don't get a Logs link and `/logs`/`/logs/stream` reject
 them the same way every other manager-only page does.
 
 ## Multiple SNMP logins per printer
@@ -237,7 +259,7 @@ changed later from the "Edit printer" page -- see "Editing a printer" below.
 
 ## Editing a printer
 
-Managers get an **Edit printer** link on each printer's report page (`/printers/<id>/edit`),
+Managers and Operators get an **Edit printer** link on each printer's report page (`/printers/<id>/edit`),
 which reuses the exact same form as "Add printer" -- same fields, same SNMP-profile picker --
 just pre-filled with the printer's current values and posting back to update it in place instead
 of creating a new one. Saving replaces the printer's row *and* its entire set of linked SNMP

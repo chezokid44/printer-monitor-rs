@@ -12,7 +12,7 @@ A printer fleet monitor for a large network: polls printers over **SNMP
 requirement). Stores results in SQLite (dev) or MySQL (production, same
 schema, selected at runtime via `DATABASE_URL`'s scheme). Serves a
 login-protected web dashboard (fleet stats + charts), per-printer report
-pages with CSV export, and manager/viewer roles.
+pages with CSV export, and manager/operator/viewer roles.
 
 This is a **from-scratch Rust rewrite** (Axum + SQLx + Askama) of an earlier
 Django/Python build. The Django version exists too but is not the one
@@ -55,8 +55,11 @@ Constraints learned from running it:
 - Sessions are a signed cookie via `axum-extra`'s `SignedCookieJar`; there is
   **no CSRF token** yet (relies on `SameSite=Lax` only) — a known, flagged
   gap, not an oversight if you notice it.
-- "Manager" is this app's only privileged role — there is no separate admin
-  tier. Anything manager-only in the UI should stay manager-gated.
+- Roles: Viewer (read-only), Operator (also adds/edits/scans printers) and Manager (everything;
+  there is no separate admin tier). Gate handlers with `require_printer_editor` or
+  `require_manager`, and default new privileged pages to `require_manager`.
+- `serve` runs scheduled scans itself (`spawn_scheduler_task` in `server.rs`); the interval is an
+  `app_settings` row edited on the Schedule page. Don't add external timers back.
 - DB writes happen on the calling task/request, not inside concurrently
   spawned per-printer poll tasks (avoids SQLite write contention) — see
   `run_poll` in `src/poll.rs` for the established pattern before changing it.

@@ -8,7 +8,6 @@ DATA_DIR="/var/lib/printer-monitor"
 case "$1" in
     remove)
         systemctl disable printer-monitor.service >/dev/null 2>&1 || true
-        systemctl disable printer-monitor-poll.timer >/dev/null 2>&1 || true
         systemctl daemon-reload || true
         ;;
     purge)
@@ -16,7 +15,6 @@ case "$1" in
         # the database, .env secrets, and setup-code.txt in case this was
         # just an upgrade or a mistake.
         systemctl disable printer-monitor.service >/dev/null 2>&1 || true
-        systemctl disable printer-monitor-poll.timer >/dev/null 2>&1 || true
         systemctl daemon-reload || true
         rm -rf "$DATA_DIR"
         rm -f /etc/printer-monitor/.env /etc/printer-monitor/setup-code.txt

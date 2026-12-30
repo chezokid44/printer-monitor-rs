@@ -13,9 +13,9 @@
 //! cross-site form-post CSRF pattern, but a real CSRF token would be a
 //! worthwhile follow-up hardening pass. See the README.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use askama::Template;
@@ -31,7 +31,8 @@ use serde::Deserialize;
 
 use crate::crypto;
 use crate::db::{Db, DELETED_PRINTER_RETENTION_DAYS};
-use crate::models::{LogLevel, PrinterInput, Role, SnmpCredentialProfile, SnmpVersionChoice, User};
+use crate::models::{LogLevel, LogSource, NewLogEntry, PrinterInput, Role, SnmpCredentialProfile, SnmpVersionChoice, User};
+use crate::poll::{self, PollingConfig};
 
 const LOW_SUPPLY_THRESHOLD: f64 = 15.0;
 const UPTIME_TREND_DAYS: i64 = 14;
@@ -41,6 +42,8 @@ const MAX_FLEET_SUPPLY_CHART_PRINTERS: usize = 30;
 pub struct AppState {
     pub db: Arc<Db>,
     pub cookie_key: Key,
+    /// Printers with a "Scan now" in progress, so repeated clicks don't pile up.
+    pub scanning: Arc<Mutex<HashSet<i64>>>,
 }
 
 impl axum::extract::FromRef<AppState> for Key {
@@ -58,11 +61,13 @@ pub fn build_router(state: AppState) -> Router {
         .route("/printers/deleted", get(deleted_printers_get))
         .route("/printers/:id/edit", get(edit_printer_get).post(edit_printer_post))
         .route("/printers/:id/delete", post(delete_printer_post))
+        .route("/printers/:id/scan", post(scan_printer_post))
         .route("/printers/:id/restore", post(restore_printer_post))
         .route("/printers/:id", get(printer_report))
         .route("/printers/:id/report.csv", get(printer_report_csv))
         .route("/snmp-profiles/add", get(add_snmp_profile_get).post(add_snmp_profile_post))
         .route("/users/add", get(add_user_get).post(add_user_post))
+        .route("/schedule", get(schedule_get).post(schedule_post))
         .route("/logs", get(logs_get))
         .route("/logs/retention", post(logs_retention_post))
         .route("/logs/stream", get(logs_stream))
@@ -96,6 +101,7 @@ fn fmt_ts(t: &DateTime<Utc>) -> String {
 struct LoginTemplate {
     current_username: Option<String>,
     can_manage: bool,
+    can_edit_printers: bool,
     error: Option<String>,
     next: String,
     username_value: String,
@@ -113,7 +119,7 @@ async fn login_get(State(state): State<AppState>, jar: SignedCookieJar) -> Respo
     if current_user(&state, &jar).await.is_some() {
         return Redirect::to("/").into_response();
     }
-    LoginTemplate { current_username: None, can_manage: false, error: None, next: String::new(), username_value: String::new() }
+    LoginTemplate { current_username: None, can_manage: false, can_edit_printers: false, error: None, next: String::new(), username_value: String::new() }
         .into_response()
 }
 
@@ -128,6 +134,7 @@ async fn login_post(State(state): State<AppState>, jar: SignedCookieJar, Form(bo
         return LoginTemplate {
             current_username: None,
             can_manage: false,
+            can_edit_printers: false,
             error: Some("Incorrect username or password.".to_string()),
             next: body.next,
             username_value: username,
@@ -173,6 +180,7 @@ struct LowSupplyRow {
 struct DashboardTemplate {
     current_username: Option<String>,
     can_manage: bool,
+    can_edit_printers: bool,
     total: usize,
     online: usize,
     offline: usize,
@@ -301,6 +309,7 @@ async fn dashboard(State(state): State<AppState>, jar: SignedCookieJar) -> Respo
     DashboardTemplate {
         current_username: Some(user.username.clone()),
         can_manage: user.role.is_manager(),
+        can_edit_printers: user.role.can_edit_printers(),
         total,
         online,
         offline,
@@ -336,6 +345,7 @@ struct PollRow {
 struct PrinterReportTemplate {
     current_username: Option<String>,
     can_manage: bool,
+    can_edit_printers: bool,
     printer_name: String,
     printer_ip: String,
     printer_location: String,
@@ -352,6 +362,14 @@ struct PrinterReportTemplate {
     is_deleted: bool,
     deleted_at_display: Option<String>,
     purge_at_display: Option<String>,
+    scan_notice: Option<&'static str>,
+}
+
+#[derive(Deserialize, Default)]
+struct ReportQuery {
+    /// Set by the redirect after "Scan now".
+    #[serde(default)]
+    scan: String,
 }
 
 fn poll_cell(attempted: bool, success: bool, error: &str) -> String {
@@ -366,7 +384,7 @@ fn poll_cell(attempted: bool, success: bool, error: &str) -> String {
     }
 }
 
-async fn printer_report(State(state): State<AppState>, jar: SignedCookieJar, Path(id): Path<i64>) -> Response {
+async fn printer_report(State(state): State<AppState>, jar: SignedCookieJar, Path(id): Path<i64>, Query(q): Query<ReportQuery>) -> Response {
     let Some(user) = current_user(&state, &jar).await else {
         return Redirect::to("/login").into_response();
     };
@@ -436,6 +454,7 @@ async fn printer_report(State(state): State<AppState>, jar: SignedCookieJar, Pat
     PrinterReportTemplate {
         current_username: Some(user.username),
         can_manage: user.role.is_manager(),
+        can_edit_printers: user.role.can_edit_printers(),
         printer_name: printer.name,
         printer_ip: printer.ip_address,
         printer_location: printer.location,
@@ -449,6 +468,11 @@ async fn printer_report(State(state): State<AppState>, jar: SignedCookieJar, Pat
         is_deleted,
         deleted_at_display,
         purge_at_display,
+        scan_notice: match q.scan.as_str() {
+            "done" => Some("Scan finished. The newest entry under Recent polls shows the result."),
+            "busy" => Some("A scan of this printer is already running. Refresh in a few seconds to see the result."),
+            _ => None,
+        },
     }
     .into_response()
 }
@@ -602,6 +626,7 @@ fn parse_snmp_profile_selection(fields: &HashMap<String, String>) -> Vec<i64> {
 struct AddPrinterTemplate {
     current_username: Option<String>,
     can_manage: bool,
+    can_edit_printers: bool,
     errors: Vec<String>,
     snmp_profile_rows: Vec<SnmpProfileRow>,
     name: String,
@@ -629,15 +654,28 @@ async fn require_manager(state: &AppState, jar: &SignedCookieJar) -> Result<User
     }
 }
 
+/// Managers and Operators: adding, editing and scanning printers.
+async fn require_printer_editor(state: &AppState, jar: &SignedCookieJar) -> Result<User, Response> {
+    match current_user(state, jar).await {
+        None => Err(Redirect::to("/login").into_response()),
+        Some(u) if !u.role.can_edit_printers() => {
+            Err((StatusCode::FORBIDDEN, "You need Operator or Manager access to do this. Ask a manager for an account with that role.")
+                .into_response())
+        }
+        Some(u) => Ok(u),
+    }
+}
+
 async fn add_printer_get(State(state): State<AppState>, jar: SignedCookieJar) -> Response {
-    let user = match require_manager(&state, &jar).await {
+    let user = match require_printer_editor(&state, &jar).await {
         Ok(u) => u,
         Err(r) => return r,
     };
     let snmp_profile_rows = load_snmp_profile_rows(&state.db, &[]).await;
     AddPrinterTemplate {
         current_username: Some(user.username),
-        can_manage: true,
+        can_manage: user.role.is_manager(),
+        can_edit_printers: true,
         errors: Vec::new(),
         snmp_profile_rows,
         name: String::new(),
@@ -665,7 +703,7 @@ async fn add_printer_get(State(state): State<AppState>, jar: SignedCookieJar) ->
 /// the map by hand, same "parse everything as a String, validate
 /// explicitly" convention the rest of this file's forms already use.
 async fn add_printer_post(State(state): State<AppState>, jar: SignedCookieJar, Form(fields): Form<HashMap<String, String>>) -> Response {
-    let user = match require_manager(&state, &jar).await {
+    let user = match require_printer_editor(&state, &jar).await {
         Ok(u) => u,
         Err(r) => return r,
     };
@@ -728,7 +766,8 @@ async fn add_printer_post(State(state): State<AppState>, jar: SignedCookieJar, F
     let snmp_profile_rows = load_snmp_profile_rows(db, &snmp_profile_ids).await;
     AddPrinterTemplate {
         current_username: Some(user.username),
-        can_manage: true,
+        can_manage: user.role.is_manager(),
+        can_edit_printers: true,
         errors,
         snmp_profile_rows,
         name,
@@ -774,6 +813,7 @@ fn parse_port_or_default(raw: &str, default: i32, errors: &mut Vec<String>, labe
 struct EditPrinterTemplate {
     current_username: Option<String>,
     can_manage: bool,
+    can_edit_printers: bool,
     errors: Vec<String>,
     printer_id: i64,
     printer_name: String,
@@ -793,7 +833,7 @@ struct EditPrinterTemplate {
 }
 
 async fn edit_printer_get(State(state): State<AppState>, jar: SignedCookieJar, Path(id): Path<i64>) -> Response {
-    let user = match require_manager(&state, &jar).await {
+    let user = match require_printer_editor(&state, &jar).await {
         Ok(u) => u,
         Err(r) => return r,
     };
@@ -818,7 +858,8 @@ async fn edit_printer_get(State(state): State<AppState>, jar: SignedCookieJar, P
 
     EditPrinterTemplate {
         current_username: Some(user.username),
-        can_manage: true,
+        can_manage: user.role.is_manager(),
+        can_edit_printers: true,
         errors: Vec::new(),
         printer_id: id,
         printer_name: printer.name.clone(),
@@ -847,7 +888,7 @@ async fn edit_printer_post(
     Path(id): Path<i64>,
     Form(fields): Form<HashMap<String, String>>,
 ) -> Response {
-    let user = match require_manager(&state, &jar).await {
+    let user = match require_printer_editor(&state, &jar).await {
         Ok(u) => u,
         Err(r) => return r,
     };
@@ -922,7 +963,8 @@ async fn edit_printer_post(
     let snmp_profile_rows = load_snmp_profile_rows(db, &snmp_profile_ids).await;
     EditPrinterTemplate {
         current_username: Some(user.username),
-        can_manage: true,
+        can_manage: user.role.is_manager(),
+        can_edit_printers: true,
         errors,
         printer_id: id,
         printer_name: existing_name,
@@ -968,6 +1010,54 @@ async fn delete_printer_post(State(state): State<AppState>, jar: SignedCookieJar
     }
 }
 
+/// "Scan now": polls one printer immediately (even if it's disabled -- the
+/// user asked for it) and returns to its report page once that's done.
+async fn scan_printer_post(State(state): State<AppState>, jar: SignedCookieJar, Path(id): Path<i64>) -> Response {
+    let user = match require_printer_editor(&state, &jar).await {
+        Ok(u) => u,
+        Err(r) => return r,
+    };
+    let printer = match state.db.get_printer(id).await {
+        Ok(Some(p)) => p,
+        Ok(None) => return (StatusCode::NOT_FOUND, "printer not found").into_response(),
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, format!("database error: {e}")).into_response(),
+    };
+    if printer.is_deleted() {
+        return Redirect::to(&format!("/printers/{id}")).into_response();
+    }
+    if !state.scanning.lock().unwrap().insert(id) {
+        return Redirect::to(&format!("/printers/{id}?scan=busy")).into_response();
+    }
+    // Clears the "in progress" mark however the scan ends, panics included.
+    struct Done(Arc<Mutex<HashSet<i64>>>, i64);
+    impl Drop for Done {
+        fn drop(&mut self) {
+            self.0.lock().unwrap().remove(&self.1);
+        }
+    }
+    let done = Done(state.scanning.clone(), id);
+
+    // Its own task, so closing the browser tab doesn't abandon it half way.
+    let scan = tokio::spawn(async move {
+        let _done = done;
+        log_admin_action(&state.db, Some(id), format!("Scan of '{}' started by {}", printer.name, user.username)).await;
+        poll::run_poll(&state.db, Some(&[id]), true, PollingConfig::from_env()).await
+    });
+    match scan.await {
+        Ok(Ok(_)) => Redirect::to(&format!("/printers/{id}?scan=done")).into_response(),
+        Ok(Err(e)) => (StatusCode::INTERNAL_SERVER_ERROR, format!("database error: {e}")).into_response(),
+        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "the scan failed unexpectedly").into_response(),
+    }
+}
+
+/// Records a manager's action on the Logs page. Best-effort: failing to log
+/// it shouldn't block the action itself.
+async fn log_admin_action(db: &Db, printer_id: Option<i64>, message: String) {
+    if let Err(e) = db.insert_log(&NewLogEntry { printer_id, level: LogLevel::Info, source: LogSource::Admin, message }).await {
+        tracing::warn!("failed to log an admin action: {e}");
+    }
+}
+
 async fn restore_printer_post(State(state): State<AppState>, jar: SignedCookieJar, Path(id): Path<i64>) -> Response {
     let user = match require_manager(&state, &jar).await {
         Ok(u) => u,
@@ -998,6 +1088,7 @@ struct DeletedPrinterRow {
 struct DeletedPrintersTemplate {
     current_username: Option<String>,
     can_manage: bool,
+    can_edit_printers: bool,
     retention_days: i64,
     printers: Vec<DeletedPrinterRow>,
 }
@@ -1027,6 +1118,7 @@ async fn deleted_printers_get(State(state): State<AppState>, jar: SignedCookieJa
     DeletedPrintersTemplate {
         current_username: Some(user.username),
         can_manage: true,
+        can_edit_printers: true,
         retention_days: DELETED_PRINTER_RETENTION_DAYS,
         printers,
     }
@@ -1049,6 +1141,7 @@ struct SelectOption {
 struct AddSnmpProfileTemplate {
     current_username: Option<String>,
     can_manage: bool,
+    can_edit_printers: bool,
     errors: Vec<String>,
     name: String,
     version: String,
@@ -1108,6 +1201,7 @@ async fn add_snmp_profile_get(State(state): State<AppState>, jar: SignedCookieJa
     AddSnmpProfileTemplate {
         current_username: Some(user.username),
         can_manage: true,
+        can_edit_printers: true,
         errors: Vec::new(),
         name: String::new(),
         version: "v2c".to_string(),
@@ -1166,6 +1260,7 @@ async fn add_snmp_profile_post(State(state): State<AppState>, jar: SignedCookieJ
     AddSnmpProfileTemplate {
         current_username: Some(user.username),
         can_manage: true,
+        can_edit_printers: true,
         errors,
         name,
         version: profile.version.as_str().to_string(),
@@ -1191,6 +1286,7 @@ async fn add_snmp_profile_post(State(state): State<AppState>, jar: SignedCookieJ
 struct AddUserTemplate {
     current_username: Option<String>,
     can_manage: bool,
+    can_edit_printers: bool,
     errors: Vec<String>,
     username_value: String,
     role: String,
@@ -1211,7 +1307,7 @@ async fn add_user_get(State(state): State<AppState>, jar: SignedCookieJar) -> Re
         Ok(u) => u,
         Err(r) => return r,
     };
-    AddUserTemplate { current_username: Some(user.username), can_manage: true, errors: Vec::new(), username_value: String::new(), role: "viewer".to_string() }
+    AddUserTemplate { current_username: Some(user.username), can_manage: true, can_edit_printers: true, errors: Vec::new(), username_value: String::new(), role: "viewer".to_string() }
         .into_response()
 }
 
@@ -1245,11 +1341,104 @@ async fn add_user_post(State(state): State<AppState>, jar: SignedCookieJar, Form
     AddUserTemplate {
         current_username: Some(user.username),
         can_manage: true,
+        can_edit_printers: true,
         errors,
         username_value: username,
         role: role.as_str().to_string(),
     }
     .into_response()
+}
+
+// -----------------------------------------------------------------------
+// Schedule (manager only): how often `serve` scans every printer. The scans
+// themselves are run by `spawn_scheduler_task` in server.rs.
+// -----------------------------------------------------------------------
+
+/// One week.
+const MAX_POLL_INTERVAL_MINUTES: i64 = 7 * 24 * 60;
+
+#[derive(Template)]
+#[template(path = "schedule.html")]
+struct ScheduleTemplate {
+    current_username: Option<String>,
+    can_manage: bool,
+    can_edit_printers: bool,
+    interval_value: String,
+    max_interval: i64,
+    /// The saved setting, unlike `interval_value`, which may be a rejected entry.
+    active: bool,
+    last_scan: Option<String>,
+    next_scan: Option<String>,
+    saved: bool,
+    error: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+struct ScheduleQuery {
+    #[serde(default)]
+    saved: String,
+}
+
+#[derive(Deserialize, Default)]
+struct ScheduleFormBody {
+    #[serde(default)]
+    interval_minutes: String,
+}
+
+/// `rejected` is an invalid entry to show again, with the reason.
+async fn schedule_page(db: &Db, user: User, saved: bool, rejected: Option<(String, String)>) -> Response {
+    let (interval, last) = match (db.poll_interval_minutes().await, db.last_scheduled_poll().await) {
+        (Ok(i), Ok(l)) => (i, l),
+        (Err(e), _) | (_, Err(e)) => return (StatusCode::INTERNAL_SERVER_ERROR, format!("database error: {e}")).into_response(),
+    };
+    let next_scan = (interval > 0).then(|| match last.map(|l| l + ChronoDuration::minutes(interval)) {
+        Some(next) if next > Utc::now() => format!("{} UTC", fmt_ts(&next)),
+        _ => "within a few seconds".to_string(),
+    });
+    let (interval_value, error) = match rejected {
+        Some((value, error)) => (value, Some(error)),
+        None => (interval.to_string(), None),
+    };
+    ScheduleTemplate {
+        current_username: Some(user.username),
+        can_manage: true,
+        can_edit_printers: true,
+        interval_value,
+        max_interval: MAX_POLL_INTERVAL_MINUTES,
+        active: interval > 0,
+        last_scan: last.map(|l| format!("{} UTC", fmt_ts(&l))),
+        next_scan,
+        saved,
+        error,
+    }
+    .into_response()
+}
+
+async fn schedule_get(State(state): State<AppState>, jar: SignedCookieJar, Query(q): Query<ScheduleQuery>) -> Response {
+    match require_manager(&state, &jar).await {
+        Ok(user) => schedule_page(&state.db, user, q.saved == "1", None).await,
+        Err(r) => r,
+    }
+}
+
+async fn schedule_post(State(state): State<AppState>, jar: SignedCookieJar, Form(body): Form<ScheduleFormBody>) -> Response {
+    let user = match require_manager(&state, &jar).await {
+        Ok(u) => u,
+        Err(r) => return r,
+    };
+    let minutes = match body.interval_minutes.trim().parse::<i64>() {
+        Ok(m) if (0..=MAX_POLL_INTERVAL_MINUTES).contains(&m) => m,
+        _ => {
+            let error = format!("Enter a whole number of minutes from 0 to {MAX_POLL_INTERVAL_MINUTES}.");
+            return schedule_page(&state.db, user, false, Some((body.interval_minutes, error))).await;
+        }
+    };
+    if let Err(e) = state.db.set_poll_interval_minutes(minutes).await {
+        return (StatusCode::INTERNAL_SERVER_ERROR, format!("database error: {e}")).into_response();
+    }
+    let change = if minutes == 0 { "turned off".to_string() } else { format!("set to every {minutes} minute(s)") };
+    log_admin_action(&state.db, None, format!("Automatic scanning {change} by {}", user.username)).await;
+    Redirect::to("/schedule?saved=1").into_response()
 }
 
 // -----------------------------------------------------------------------
@@ -1263,8 +1452,8 @@ async fn add_user_post(State(state): State<AppState>, jar: SignedCookieJar, Form
 // generates log lines at: `/logs/stream` is a Server-Sent-Events endpoint
 // that polls the database every couple of seconds for rows newer than the
 // last one the browser has seen and pushes them down as they appear --
-// which, since log lines are only written when a `poll` run finishes (every
-// few minutes via cron/systemd timer/Task Scheduler, not continuously),
+// which, since log lines are only written when a scan finishes (on the
+// interval set on the Schedule page, not continuously),
 // means the page sits quiet between poll cycles and then updates within a
 // couple of seconds of the next one landing, with no page refresh needed.
 // -----------------------------------------------------------------------
@@ -1288,6 +1477,7 @@ struct LogRow {
 struct LogsTemplate {
     current_username: Option<String>,
     can_manage: bool,
+    can_edit_printers: bool,
     retention_days: String,
     printers: Vec<LogPrinterOption>,
     level_all_selected: bool,
@@ -1370,6 +1560,7 @@ async fn logs_get(State(state): State<AppState>, jar: SignedCookieJar, Query(q):
     LogsTemplate {
         current_username: Some(user.username),
         can_manage: true,
+        can_edit_printers: true,
         retention_days,
         printers: printer_options,
         level_all_selected: level.is_empty(),

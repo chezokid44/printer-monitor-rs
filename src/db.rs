@@ -48,6 +48,12 @@ pub enum DbError {
 /// Used when no `log_retention_days` setting has been saved yet.
 const DEFAULT_LOG_RETENTION_DAYS: i64 = 30;
 
+/// How often `serve` scans the whole fleet until a manager changes it on the
+/// Schedule page.
+const DEFAULT_POLL_INTERVAL_MINUTES: i64 = 5;
+const POLL_INTERVAL_KEY: &str = "poll_interval_minutes";
+const LAST_SCHEDULED_POLL_KEY: &str = "last_scheduled_poll_at";
+
 /// How long a soft-deleted printer stays recoverable before
 /// `Db::purge_deleted_printers` removes it for good. Unlike log
 /// retention, this isn't exposed as a setting on any page -- it was asked
@@ -1157,6 +1163,61 @@ impl Db {
         self.set_setting("log_retention_days", &days.to_string()).await
     }
 
+    /// Minutes between automatic scans of the whole fleet; 0 means off.
+    pub async fn poll_interval_minutes(&self) -> Result<i64, DbError> {
+        Ok(self.get_setting(POLL_INTERVAL_KEY).await?.and_then(|s| s.trim().parse().ok()).unwrap_or(DEFAULT_POLL_INTERVAL_MINUTES))
+    }
+
+    pub async fn set_poll_interval_minutes(&self, minutes: i64) -> Result<(), DbError> {
+        self.set_setting(POLL_INTERVAL_KEY, &minutes.to_string()).await
+    }
+
+    /// When the last automatic scan started, if there has been one.
+    pub async fn last_scheduled_poll(&self) -> Result<Option<DateTime<Utc>>, DbError> {
+        Ok(self.get_setting(LAST_SCHEDULED_POLL_KEY).await?.and_then(|s| parse_ts(&s).ok()))
+    }
+
+    /// Returns true if an automatic scan is due, recording its start time.
+    /// The time lives in the database so that restarting `serve` doesn't
+    /// trigger an extra scan, and it's swapped atomically so that two `serve`
+    /// processes sharing one database never both run the same scan.
+    pub async fn claim_scheduled_poll(&self) -> Result<bool, DbError> {
+        let interval = self.poll_interval_minutes().await?;
+        if interval <= 0 {
+            return Ok(false);
+        }
+        let now = Utc::now();
+        let now_str = now.to_rfc3339_opts(SecondsFormat::Millis, true);
+        let Some(previous) = self.get_setting(LAST_SCHEDULED_POLL_KEY).await? else {
+            let inserted = sqlx::query("INSERT INTO app_settings (setting_key, value) VALUES (?, ?)")
+                .bind(LAST_SCHEDULED_POLL_KEY)
+                .bind(&now_str)
+                .execute(&self.pool)
+                .await;
+            return match inserted {
+                Ok(_) => Ok(true),
+                Err(sqlx::Error::Database(e)) if e.is_unique_violation() => Ok(false),
+                Err(e) => Err(e.into()),
+            };
+        };
+        // An unreadable or future time (the clock was set back) counts as
+        // due, rather than stopping scans until the clock catches up.
+        let due = match parse_ts(&previous) {
+            Ok(last) => last > now || now - last >= chrono::Duration::minutes(interval),
+            Err(_) => true,
+        };
+        if !due {
+            return Ok(false);
+        }
+        let res = sqlx::query("UPDATE app_settings SET value = ? WHERE setting_key = ? AND value = ?")
+            .bind(&now_str)
+            .bind(LAST_SCHEDULED_POLL_KEY)
+            .bind(&previous)
+            .execute(&self.pool)
+            .await?;
+        Ok(res.rows_affected() == 1)
+    }
+
     /// Deletes `event_logs` rows older than the configured retention
     /// period. A no-op (returns `Ok(0)`) when retention is set to 0
     /// ("forever"). Called periodically from the `serve` process (see
@@ -1189,6 +1250,34 @@ mod tests {
         assert_eq!(second.get_user_by_username("alice").await.unwrap().unwrap().username, "alice");
         assert!(second.list_printers(true, None).await.unwrap().is_empty());
         second.pool.close().await;
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn scheduled_polls_follow_the_configured_interval() {
+        let path = std::env::temp_dir().join(format!("printer_monitor_test_{}.db", rand::random::<u64>()));
+        let db = Db::connect(&format!("sqlite://{}", path.display()), String::new()).await.unwrap();
+        let minutes_ago =
+            |m: i64| (Utc::now() - chrono::Duration::minutes(m)).to_rfc3339_opts(SecondsFormat::Millis, true);
+
+        assert!(db.claim_scheduled_poll().await.unwrap(), "first ever scan is due at once");
+        assert!(!db.claim_scheduled_poll().await.unwrap(), "just ran");
+
+        db.set_setting(LAST_SCHEDULED_POLL_KEY, &minutes_ago(20)).await.unwrap();
+        db.set_poll_interval_minutes(30).await.unwrap();
+        assert!(!db.claim_scheduled_poll().await.unwrap(), "20 of 30 minutes elapsed");
+        db.set_poll_interval_minutes(15).await.unwrap();
+        assert!(db.claim_scheduled_poll().await.unwrap(), "shortening the interval applies immediately");
+
+        db.set_setting(LAST_SCHEDULED_POLL_KEY, &minutes_ago(9999)).await.unwrap();
+        db.set_poll_interval_minutes(0).await.unwrap();
+        assert!(!db.claim_scheduled_poll().await.unwrap(), "0 turns scans off");
+
+        db.set_poll_interval_minutes(5).await.unwrap();
+        db.set_setting(LAST_SCHEDULED_POLL_KEY, &minutes_ago(-60)).await.unwrap();
+        assert!(db.claim_scheduled_poll().await.unwrap(), "clock set back");
+
+        db.pool.close().await;
         let _ = std::fs::remove_file(path);
     }
 }

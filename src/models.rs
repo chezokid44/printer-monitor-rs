@@ -17,7 +17,12 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Role {
+    /// Everything.
     Manager,
+    /// Adds, edits and scans printers, but can't delete them or touch users,
+    /// SNMP profiles, the schedule or logs.
+    Operator,
+    /// Read-only dashboard and reports.
     Viewer,
 }
 
@@ -25,6 +30,7 @@ impl Role {
     pub fn as_str(&self) -> &'static str {
         match self {
             Role::Manager => "manager",
+            Role::Operator => "operator",
             Role::Viewer => "viewer",
         }
     }
@@ -32,6 +38,7 @@ impl Role {
     pub fn from_str_opt(s: &str) -> Option<Role> {
         match s {
             "manager" => Some(Role::Manager),
+            "operator" => Some(Role::Operator),
             "viewer" => Some(Role::Viewer),
             _ => None,
         }
@@ -39,6 +46,10 @@ impl Role {
 
     pub fn is_manager(&self) -> bool {
         matches!(self, Role::Manager)
+    }
+
+    pub fn can_edit_printers(&self) -> bool {
+        matches!(self, Role::Manager | Role::Operator)
     }
 }
 
@@ -387,7 +398,7 @@ pub enum LogSource {
     Ipp,
     Poll,
     /// A Manager action rather than something `poll.rs` observed --
-    /// currently just printer delete/restore/permanent-removal (see
+    /// printer delete/restore/permanent-removal, "Scan now" and schedule changes (see
     /// `Db::soft_delete_printer`/`restore_printer`/`purge_deleted_printers`
     /// in `db.rs`). Added so those show up on the same Logs page as
     /// everything else rather than needing a separate audit trail.

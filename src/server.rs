@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::db::Db;
+use crate::poll::{self, PollingConfig};
 use crate::web;
 
 /// Reads `SESSION_SECRET` from the environment, or falls back to a random
@@ -41,14 +42,19 @@ pub fn session_secret_or_warn() -> String {
 /// this binary at all.
 const RETENTION_CHECK_INTERVAL: Duration = Duration::from_secs(3600);
 
+/// How often the scheduler checks whether a scan is due -- and so how
+/// quickly a change on the Schedule page takes effect.
+const SCHEDULE_CHECK_INTERVAL: Duration = Duration::from_secs(5);
+
 /// Builds the router and serves it on `bind_addr` until `shutdown` resolves,
 /// then drains in-flight requests and returns.
 pub async fn run(db: Arc<Db>, bind_addr: &str, shutdown: impl Future<Output = ()> + Send + 'static) -> anyhow::Result<()> {
     spawn_retention_task(db.clone());
+    spawn_scheduler_task(db.clone());
 
     let session_secret = session_secret_or_warn();
     let cookie_key = axum_extra::extract::cookie::Key::derive_from(session_secret.as_bytes());
-    let state = web::AppState { db, cookie_key };
+    let state = web::AppState { db, cookie_key, scanning: Default::default() };
     let app = web::build_router(state);
 
     let listener = tokio::net::TcpListener::bind(bind_addr).await?;
@@ -77,6 +83,25 @@ fn spawn_retention_task(db: Arc<Db>) {
                 Err(e) => tracing::warn!("failed to purge deleted printers: {e}"),
             }
             tokio::time::sleep(RETENTION_CHECK_INTERVAL).await;
+        }
+    });
+}
+
+/// Scans every enabled printer at the interval set on the Schedule page.
+/// Scans run one after another in this single task, so one that takes longer
+/// than the interval delays the next instead of overlapping it.
+fn spawn_scheduler_task(db: Arc<Db>) {
+    tokio::spawn(async move {
+        loop {
+            match db.claim_scheduled_poll().await {
+                Ok(false) => {}
+                Ok(true) => match poll::run_poll(&db, None, false, PollingConfig::from_env()).await {
+                    Ok(s) => tracing::info!("scheduled scan done: {}/{} printer(s) online", s.online, s.polled),
+                    Err(e) => tracing::error!("scheduled scan failed: {e}"),
+                },
+                Err(e) => tracing::warn!("could not check the scan schedule: {e}"),
+            }
+            tokio::time::sleep(SCHEDULE_CHECK_INTERVAL).await;
         }
     });
 }

@@ -4,7 +4,7 @@
 //!
 //!   printer_monitor serve [--bind 0.0.0.0:8000]
 //!   printer_monitor poll [--printer ID ...] [--concurrency N] [--include-disabled]
-//!   printer_monitor create-user --username NAME --role manager|viewer [--password PASS]
+//!   printer_monitor create-user --username NAME --role manager|operator|viewer [--password PASS]
 //!   printer_monitor service install|uninstall   (Windows only)
 //!
 //! `create-user` is this version's bootstrap path for the very first
@@ -81,15 +81,15 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Run the web dashboard server.
+    /// Run the web dashboard server, which also scans every printer on the
+    /// schedule set on its Schedule page.
     Serve {
         /// Overrides the BIND_ADDR environment variable.
         #[arg(long)]
         bind: Option<String>,
     },
-    /// Poll printers over SNMP/IPP once and record the results. Intended
-    /// to be run on a schedule (systemd timer on Linux, Task Scheduler on
-    /// Windows) for continuous monitoring.
+    /// Poll printers over SNMP/IPP once and record the results. `serve`
+    /// already does this on a schedule; this is for one-off or scripted runs.
     Poll {
         /// Only poll this printer ID (repeatable).
         #[arg(long = "printer")]
@@ -107,7 +107,7 @@ enum Command {
     CreateUser {
         #[arg(long)]
         username: String,
-        /// "manager" or "viewer".
+        /// "manager", "operator" or "viewer".
         #[arg(long, default_value = "viewer")]
         role: String,
         /// If omitted, you'll be prompted (without echoing to the terminal).
@@ -116,7 +116,7 @@ enum Command {
     },
     /// Manage the Windows Service Control Manager registration. Windows
     /// only -- on Linux, install the provided .deb package instead, which
-    /// wires up a systemd service/timer directly.
+    /// wires up a systemd service directly.
     Service {
         #[command(subcommand)]
         action: ServiceAction,
@@ -181,7 +181,7 @@ fn main() -> anyhow::Result<()> {
         Command::Service { .. } => {
             anyhow::bail!(
                 "`service` is Windows-only. On Linux, install the provided .deb package \
-                 (packaging/linux/) instead -- it registers a systemd service and timer."
+                 (packaging/linux/) instead -- it registers a systemd service."
             );
         }
         other => {
@@ -213,10 +213,8 @@ async fn run_async(command: Command) -> anyhow::Result<()> {
         }
 
         Command::Poll { printer_ids, concurrency, include_disabled } => {
-            let mut cfg = poll::PollingConfig::default();
+            let mut cfg = poll::PollingConfig::from_env();
             if let Some(c) = concurrency {
-                cfg.concurrency = c;
-            } else if let Ok(c) = std::env::var("POLL_CONCURRENCY").unwrap_or_default().parse::<usize>() {
                 cfg.concurrency = c;
             }
             let only_ids = if printer_ids.is_empty() { None } else { Some(printer_ids.as_slice()) };
@@ -231,7 +229,7 @@ async fn run_async(command: Command) -> anyhow::Result<()> {
         }
 
         Command::CreateUser { username, role, password } => {
-            let role = Role::from_str_opt(&role).ok_or_else(|| anyhow::anyhow!("--role must be 'manager' or 'viewer'"))?;
+            let role = Role::from_str_opt(&role).ok_or_else(|| anyhow::anyhow!("--role must be 'manager', 'operator' or 'viewer'"))?;
             let password = match password {
                 Some(p) => p,
                 None => rpassword::prompt_password("Password: ")?,

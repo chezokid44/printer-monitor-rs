@@ -17,26 +17,38 @@
 </p>
 {% endif %}
 
+{% if let Some(notice) = scan_notice %}
+<p><strong>{{ notice }}</strong></p>
+{% endif %}
+
 <div class="cards">
   <div class="card"><div class="muted">Total polls</div><div class="num">{{ total_polls }}</div></div>
   <div class="card"><div class="muted">Uptime</div><div class="num">{% if let Some(pct) = uptime_pct %}{{ pct }}%{% else %}-{% endif %}</div></div>
 </div>
 
-<p>
+<div style="margin:1rem 0;">
   <a class="btn" href="/printers/{{ printer_id }}/report.csv">Download CSV report</a>
-  {% if can_manage %}
-    {% if is_deleted %}
+  {% if is_deleted %}
+    {% if can_manage %}
       <form method="post" action="/printers/{{ printer_id }}/restore" style="display:inline;">
         <button type="submit" class="btn">Restore printer</button>
       </form>
-    {% else %}
+    {% endif %}
+  {% else %}
+    {% if can_edit_printers %}
+      <form method="post" action="/printers/{{ printer_id }}/scan" style="display:inline;"
+            onsubmit="var b=this.querySelector('button');b.disabled=true;b.textContent='Scanning\u2026';">
+        <button type="submit" class="btn">Scan now</button>
+      </form>
       <a class="btn" href="/printers/{{ printer_id }}/edit">Edit printer</a>
+    {% endif %}
+    {% if can_manage %}
       <form method="post" action="/printers/{{ printer_id }}/delete" style="display:inline;">
         <button type="submit" class="btn secondary">Delete printer</button>
       </form>
     {% endif %}
   {% endif %}
-</p>
+</div>
 
 <div class="chart-box">
   <div class="section-title" style="margin-top:0;">Supply level history</div>

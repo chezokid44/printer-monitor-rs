@@ -25,7 +25,8 @@
     <label for="id_role">Role</label>
     <select id="id_role" name="role">
       <option value="viewer" {% if role == "viewer" %}selected{% endif %}>Viewer (read-only dashboard/report access)</option>
-      <option value="manager" {% if role == "manager" %}selected{% endif %}>Manager (can also add printers, profiles, and users)</option>
+      <option value="operator" {% if role == "operator" %}selected{% endif %}>Operator (can also add, edit and scan printers)</option>
+      <option value="manager" {% if role == "manager" %}selected{% endif %}>Manager (full access, including users, settings and deleting printers)</option>
     </select>
   </p>
   <button type="submit" class="btn">Add user</button>

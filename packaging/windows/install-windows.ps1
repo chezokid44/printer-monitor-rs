@@ -9,8 +9,7 @@
     install, registers the "PrinterMonitor" Windows service (via the app's
     own `service install`, which talks to the Service Control Manager
     directly -- see src/winservice.rs), creates a first Manager account if
-    none exists yet, starts the service, schedules a poll every 5 minutes
-    (the "PrinterMonitorPoll" scheduled task), and -- because the generated
+    none exists yet, starts the service, and -- because the generated
     secrets and the first admin password cannot be recovered once this
     window closes -- prints them at the end so you can copy them somewhere
     safe (also saved to <install dir>\setup-code.txt).
@@ -39,7 +38,6 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-$PollTaskName = "PrinterMonitorPoll"
 
 function New-RandomBytes {
     param([int]$Count)
@@ -86,7 +84,12 @@ New-Item -ItemType Directory -Force -Path "$InstallDir\templates" | Out-Null
 
 # Stop and unregister an existing service first, so the .exe isn't locked
 # while we overwrite it (an upgrade, not just a fresh install).
-Get-ScheduledTask -TaskName $PollTaskName -ErrorAction SilentlyContinue | Stop-ScheduledTask
+# 0.1.0 polled from a separate scheduled task; the service does it now.
+$oldPollTask = Get-ScheduledTask -TaskName "PrinterMonitorPoll" -ErrorAction SilentlyContinue
+if ($oldPollTask) {
+    $oldPollTask | Stop-ScheduledTask
+    $oldPollTask | Unregister-ScheduledTask -Confirm:$false
+}
 $existingService = Get-Service -Name "PrinterMonitor" -ErrorAction SilentlyContinue
 if ($existingService) {
     Write-Host "Existing service found -- stopping it to update..." -ForegroundColor Yellow
@@ -142,15 +145,6 @@ try {
     }
 
     Start-Service -Name "PrinterMonitor"
-
-    # The service only serves the dashboard; this is what collects the data
-    # (the Linux package uses a systemd timer for the same job).
-    Register-ScheduledTask -TaskName $PollTaskName -Force `
-        -Description "Polls printers for Printer Monitor every 5 minutes." `
-        -Action (New-ScheduledTaskAction -Execute "$InstallDir\printer_monitor.exe" -Argument "poll" -WorkingDirectory $InstallDir) `
-        -Trigger (New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 5)) `
-        -Settings (New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries) `
-        -Principal (New-ScheduledTaskPrincipal -UserId "SYSTEM" -LogonType ServiceAccount) | Out-Null
 }
 finally {
     Pop-Location
