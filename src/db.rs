@@ -23,6 +23,7 @@ use sqlx::any::AnyPoolOptions;
 use sqlx::{AnyPool, Row};
 
 use crate::crypto;
+use crate::discover::Found;
 use crate::models::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,6 +55,12 @@ const DEFAULT_POLL_INTERVAL_MINUTES: i64 = 5;
 const POLL_INTERVAL_KEY: &str = "poll_interval_minutes";
 /// Stored encrypted.
 const DEFAULT_COMMUNITY_KEY: &str = "default_snmp_community";
+/// "0" when a manager has switched off all subnet scans.
+const SITE_SCANS_ENABLED_KEY: &str = "site_scans_enabled";
+const SITE_SCAN_INTERVAL_KEY: &str = "site_scan_interval_hours";
+const DEFAULT_SITE_SCAN_INTERVAL_HOURS: i64 = 24;
+/// Found printers that haven't answered a site scan for this long are dropped.
+const DISCOVERED_RETENTION_DAYS: i64 = 30;
 const LAST_SCHEDULED_POLL_KEY: &str = "last_scheduled_poll_at";
 
 /// How long a soft-deleted printer stays recoverable before
@@ -134,11 +141,13 @@ impl Db {
                 include_str!("../migrations/sqlite/0001_init.sql"),
                 include_str!("../migrations/sqlite/0002_logging.sql"),
                 include_str!("../migrations/sqlite/0003_printer_snmp_profiles.sql"),
+                include_str!("../migrations/sqlite/0004_sites.sql"),
             ],
             Dialect::MySql => &[
                 include_str!("../migrations/mysql/0001_init.sql"),
                 include_str!("../migrations/mysql/0002_logging.sql"),
                 include_str!("../migrations/mysql/0003_printer_snmp_profiles.sql"),
+                include_str!("../migrations/mysql/0004_sites.sql"),
             ],
         };
         for sql in files {
@@ -1267,6 +1276,200 @@ impl Db {
             .execute(&self.pool)
             .await?;
         Ok(res.rows_affected() == 1)
+    }
+
+    // -----------------------------------------------------------------
+    // Sites (see discover.rs)
+    // -----------------------------------------------------------------
+
+    pub async fn site_scans_enabled(&self) -> Result<bool, DbError> {
+        Ok(self.get_setting(SITE_SCANS_ENABLED_KEY).await?.as_deref() != Some("0"))
+    }
+
+    pub async fn site_scan_interval_hours(&self) -> Result<i64, DbError> {
+        let saved = self.get_setting(SITE_SCAN_INTERVAL_KEY).await?.and_then(|s| s.parse().ok());
+        Ok(saved.unwrap_or(DEFAULT_SITE_SCAN_INTERVAL_HOURS))
+    }
+
+    pub async fn set_site_scan_settings(&self, enabled: bool, interval_hours: i64) -> Result<(), DbError> {
+        self.set_setting(SITE_SCANS_ENABLED_KEY, if enabled { "1" } else { "0" }).await?;
+        self.set_setting(SITE_SCAN_INTERVAL_KEY, &interval_hours.to_string()).await
+    }
+
+    fn row_to_site(&self, r: &sqlx::any::AnyRow) -> Result<Site, DbError> {
+        let started: Option<String> = r.try_get("last_scan_started_at")?;
+        Ok(Site {
+            id: r.try_get("id")?,
+            name: r.try_get("name")?,
+            subnets: r.try_get("subnets")?,
+            scan_enabled: r.try_get::<i64, _>("scan_enabled")? != 0,
+            snmp_profile_id: r.try_get("snmp_profile_id")?,
+            last_scan_started_at: started.and_then(|s| parse_ts(&s).ok()),
+            last_result: r.try_get("last_result")?,
+        })
+    }
+
+    const SITE_COLUMNS: &'static str = "id, name, subnets, scan_enabled, snmp_profile_id, last_scan_started_at, last_result";
+
+    pub async fn list_sites(&self) -> Result<Vec<Site>, DbError> {
+        let sql = format!("SELECT {} FROM sites ORDER BY name, id", Self::SITE_COLUMNS);
+        sqlx::query(&sql).fetch_all(&self.pool).await?.iter().map(|r| self.row_to_site(r)).collect()
+    }
+
+    pub async fn get_site(&self, id: i64) -> Result<Option<Site>, DbError> {
+        let sql = format!("SELECT {} FROM sites WHERE id = ?", Self::SITE_COLUMNS);
+        sqlx::query(&sql).bind(id).fetch_optional(&self.pool).await?.map(|r| self.row_to_site(&r)).transpose()
+    }
+
+    pub async fn create_site(&self, input: &SiteInput) -> Result<i64, DbError> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("INSERT INTO sites (name, subnets, scan_enabled, snmp_profile_id, created_at) VALUES (?, ?, ?, ?, ?)")
+            .bind(&input.name)
+            .bind(&input.subnets)
+            .bind(bool_to_i64(input.scan_enabled))
+            .bind(input.snmp_profile_id)
+            .bind(now_string())
+            .execute(&mut *tx)
+            .await?;
+        let id = self.last_insert_id(&mut tx).await?;
+        tx.commit().await?;
+        Ok(id)
+    }
+
+    pub async fn update_site(&self, id: i64, input: &SiteInput) -> Result<(), DbError> {
+        sqlx::query("UPDATE sites SET name = ?, subnets = ?, scan_enabled = ?, snmp_profile_id = ? WHERE id = ?")
+            .bind(&input.name)
+            .bind(&input.subnets)
+            .bind(bool_to_i64(input.scan_enabled))
+            .bind(input.snmp_profile_id)
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn set_site_scan_enabled(&self, id: i64, enabled: bool) -> Result<(), DbError> {
+        sqlx::query("UPDATE sites SET scan_enabled = ? WHERE id = ?").bind(bool_to_i64(enabled)).bind(id).execute(&self.pool).await?;
+        Ok(())
+    }
+
+    /// Deletes a site and its list of found printers, but not the printers
+    /// already added from it.
+    pub async fn delete_site(&self, id: i64) -> Result<(), DbError> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("DELETE FROM discovered_printers WHERE site_id = ?").bind(id).execute(&mut *tx).await?;
+        sqlx::query("DELETE FROM sites WHERE id = ?").bind(id).execute(&mut *tx).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Whether scans are on both for this site and overall.
+    pub async fn site_scan_allowed(&self, id: i64) -> Result<bool, DbError> {
+        Ok(self.site_scans_enabled().await? && self.get_site(id).await?.is_some_and(|s| s.scan_enabled))
+    }
+
+    /// Returns a site that's due for a scan, if any, recording the start
+    /// time atomically (see `claim_scheduled_poll`). New sites are due at once.
+    pub async fn claim_due_site_scan(&self) -> Result<Option<Site>, DbError> {
+        if !self.site_scans_enabled().await? {
+            return Ok(None);
+        }
+        let interval = chrono::Duration::hours(self.site_scan_interval_hours().await?);
+        let now = Utc::now();
+        for site in self.list_sites().await? {
+            let due = site.last_scan_started_at.map_or(true, |last| last > now || now - last >= interval);
+            if site.scan_enabled && due && self.start_site_scan(&site).await? {
+                return Ok(Some(site));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Returns false if another process started one since `site` was read.
+    pub async fn start_site_scan(&self, site: &Site) -> Result<bool, DbError> {
+        let previous = site.last_scan_started_at.map(|t| t.to_rfc3339_opts(SecondsFormat::Millis, true)).unwrap_or_default();
+        let res = sqlx::query("UPDATE sites SET last_scan_started_at = ? WHERE id = ? AND COALESCE(last_scan_started_at, '') = ?")
+            .bind(now_string())
+            .bind(site.id)
+            .bind(previous)
+            .execute(&self.pool)
+            .await?;
+        Ok(res.rows_affected() == 1)
+    }
+
+    pub async fn finish_site_scan(&self, id: i64, result: &str) -> Result<(), DbError> {
+        sqlx::query("UPDATE sites SET last_result = ? WHERE id = ?").bind(result).bind(id).execute(&self.pool).await?;
+        let cutoff = (Utc::now() - chrono::Duration::days(DISCOVERED_RETENTION_DAYS)).to_rfc3339_opts(SecondsFormat::Millis, true);
+        sqlx::query("DELETE FROM discovered_printers WHERE site_id = ? AND last_seen_at < ?").bind(id).bind(cutoff).execute(&self.pool).await?;
+        Ok(())
+    }
+
+    pub async fn save_discovered_printer(&self, site_id: i64, f: &Found) -> Result<(), DbError> {
+        let ip = f.ip.to_string();
+        let (protocol, path, tls) = match &f.ipp {
+            Some(e) => ("ipp", e.path.as_str(), e.use_tls),
+            None => ("snmp", "/ipp/print", false),
+        };
+        let res = sqlx::query(
+            "UPDATE discovered_printers SET protocol = ?, ipp_path = ?, ipp_use_tls = ?, model = ?, serial = ?, last_seen_at = ? \
+             WHERE site_id = ? AND ip_address = ?",
+        )
+        .bind(protocol)
+        .bind(path)
+        .bind(bool_to_i64(tls))
+        .bind(&f.model)
+        .bind(&f.serial)
+        .bind(now_string())
+        .bind(site_id)
+        .bind(&ip)
+        .execute(&self.pool)
+        .await?;
+        if res.rows_affected() == 0 {
+            sqlx::query(
+                "INSERT INTO discovered_printers (protocol, ipp_path, ipp_use_tls, model, serial, last_seen_at, site_id, ip_address) \
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            )
+            .bind(protocol)
+            .bind(path)
+            .bind(bool_to_i64(tls))
+            .bind(&f.model)
+            .bind(&f.serial)
+            .bind(now_string())
+            .bind(site_id)
+            .bind(&ip)
+            .execute(&self.pool)
+            .await?;
+        }
+        Ok(())
+    }
+
+    pub async fn list_discovered_printers(&self, site_id: i64) -> Result<Vec<DiscoveredPrinter>, DbError> {
+        let rows = sqlx::query(
+            "SELECT id, ip_address, protocol, ipp_path, ipp_use_tls, model, serial, last_seen_at \
+             FROM discovered_printers WHERE site_id = ?",
+        )
+        .bind(site_id)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter()
+            .map(|r| {
+                Ok(DiscoveredPrinter {
+                    id: r.try_get("id")?,
+                    ip_address: r.try_get("ip_address")?,
+                    protocol: r.try_get("protocol")?,
+                    ipp_path: r.try_get("ipp_path")?,
+                    ipp_use_tls: r.try_get::<i64, _>("ipp_use_tls")? != 0,
+                    model: r.try_get("model")?,
+                    serial: r.try_get("serial")?,
+                    last_seen_at: parse_ts(&r.try_get::<String, _>("last_seen_at")?)?,
+                })
+            })
+            .collect()
+    }
+
+    pub async fn delete_discovered_printer(&self, id: i64) -> Result<(), DbError> {
+        sqlx::query("DELETE FROM discovered_printers WHERE id = ?").bind(id).execute(&self.pool).await?;
+        Ok(())
     }
 
     /// Deletes `event_logs` rows older than the configured retention

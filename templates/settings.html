@@ -28,8 +28,9 @@
 
 <h2>Default SNMP community</h2>
 <p class="muted">
-  An SNMPv2c community used for every printer that has no SNMP credential profile selected. To override it for one
-  printer, select a profile on that printer's edit page, or tick <strong>Don't use SNMP for this printer</strong> there.
+  An SNMPv2c community used for every printer that has no SNMP credential profile selected. It's also the
+  fallback for printers with an SNMPv3 profile, if that fails. To use a different community for one printer, select an
+  SNMPv1 or v2c profile on its edit page. To use none, tick <strong>Don't use SNMP for this printer</strong> there.
 </p>
 <p>Currently: <strong>{% if community_set %}set{% else %}not set{% endif %}</strong>{% if community_set %} <span class="muted">(stored encrypted, not shown)</span>{% endif %}</p>
 <form method="post" action="/settings/snmp" class="retention-form">
@@ -39,5 +40,20 @@
   {% if community_set %}<button type="submit" class="btn secondary" name="action" value="remove">Remove</button>{% endif %}
 </form>
 {% if let Some(e) = community_error %}<p class="errorlist">{{ e }}</p>{% endif %}
+
+<h2>Subnet scans</h2>
+<p class="muted">
+  Searches for new printers on the subnets of your <a href="/sites">sites</a>. Turning this off stops them all, including
+  any that are running. Monitoring of printers you've already added carries on.
+</p>
+<p>Currently: <strong>{% if site_scans_on %}on{% else %}off for all sites{% endif %}</strong></p>
+<form method="post" action="/settings/subnet-scans" class="retention-form">
+  <input type="checkbox" id="id_site_scans" name="enabled" value="true" {% if site_scans_on %}checked{% endif %}>
+  <label for="id_site_scans">Scan sites, every</label>
+  <input type="number" name="interval_hours" min="1" max="{{ max_site_interval }}" value="{{ site_interval_value }}" required aria-label="Hours between site scans">
+  <span class="muted">hours</span>
+  <button type="submit" class="btn">Save</button>
+</form>
+{% if let Some(e) = site_scan_error %}<p class="errorlist">{{ e }}</p>{% endif %}
 
 {% endblock %}

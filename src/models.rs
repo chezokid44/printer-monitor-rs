@@ -372,6 +372,46 @@ pub struct SupplyLevel {
 }
 
 // ---------------------------------------------------------------------
+// Sites -- see src/discover.rs
+// ---------------------------------------------------------------------
+
+#[derive(Debug, Clone)]
+pub struct Site {
+    pub id: i64,
+    pub name: String,
+    /// As typed; see `discover::parse_subnets`.
+    pub subnets: String,
+    pub scan_enabled: bool,
+    /// For scanning and for the printers added from here. Combined with the
+    /// default community as in `poll::profiles_to_try`.
+    pub snmp_profile_id: Option<i64>,
+    pub last_scan_started_at: Option<DateTime<Utc>>,
+    pub last_result: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct SiteInput {
+    pub name: String,
+    pub subnets: String,
+    pub scan_enabled: bool,
+    pub snmp_profile_id: Option<i64>,
+}
+
+/// A printer that answered during a site scan.
+#[derive(Debug, Clone)]
+pub struct DiscoveredPrinter {
+    pub id: i64,
+    pub ip_address: String,
+    /// "ipp" or "snmp": how it was found.
+    pub protocol: String,
+    pub ipp_path: String,
+    pub ipp_use_tls: bool,
+    pub model: String,
+    pub serial: String,
+    pub last_seen_at: DateTime<Utc>,
+}
+
+// ---------------------------------------------------------------------
 // Event logs -- per-protocol diagnostic log lines recorded during polling
 // (connectivity result, SNMP/IPP success or failure, overall outcome),
 // viewable live on the "Logs" page and subject to an admin-configurable

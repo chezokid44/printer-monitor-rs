@@ -1,0 +1,36 @@
+{% extends "base.html" %}
+{% block head_title %}Sites - Printer Monitor{% endblock %}
+{% block content %}
+
+<p><a href="/">&larr; Back to dashboard</a></p>
+<h1>Sites</h1>
+<p class="muted">
+  A site is a place with one or more subnets to search for printers. Printers that are found are listed on the site's
+  page, where you choose which to monitor.
+</p>
+{% if !scans_on %}
+<p><span class="badge offline">All subnet scans are off</span> <span class="muted">Turn them back on in <a href="/settings">Settings</a>.</span></p>
+{% endif %}
+<p><a class="btn" href="/sites/add">Add site</a></p>
+
+<table>
+  <tr><th>Site</th><th>Subnets</th><th>Scans</th><th>Last scan</th><th>Printers found</th></tr>
+  {% for s in sites %}
+  <tr>
+    <td><a href="/sites/{{ s.id }}">{{ s.name }}</a></td>
+    <td>{{ s.subnets }}</td>
+    <td>
+      {% if let Some(p) = s.scanning %}<span class="badge online">scanning</span> <span class="muted">{{ p }}</span>
+      {% else if s.scan_enabled && scans_on %}<span class="badge online">on</span>
+      {% else %}<span class="badge unknown">off</span>{% endif %}
+    </td>
+    <td>{{ s.last_scan }}</td>
+    <td>{{ s.found }}{% if s.new > 0 %} <span class="badge online">{{ s.new }} not monitored</span>{% endif %}</td>
+  </tr>
+  {% endfor %}
+  {% if sites.is_empty() %}
+  <tr><td colspan="5" class="muted">No sites yet.</td></tr>
+  {% endif %}
+</table>
+
+{% endblock %}

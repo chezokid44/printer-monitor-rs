@@ -600,7 +600,12 @@ impl SnmpClient {
             .next()
             .ok_or_else(|| SnmpError::Malformed(format!("no addresses found for host: {host}")))?;
         let socket = UdpSocket::bind("0.0.0.0:0").await?;
-        socket.connect(addr).await?;
+        // On Windows the socket stays unconnected, and `send_and_receive` checks the
+        // sender itself. A connected one never gets past a closed port under
+        // Wine: it's reported as readable forever, with nothing to read.
+        if !cfg!(windows) {
+            socket.connect(addr).await?;
+        }
         Ok(SnmpClient {
             addr,
             credentials,
@@ -671,9 +676,16 @@ impl SnmpClient {
     async fn send_and_receive(&mut self, message: &[u8], id: i64) -> Result<Vec<u8>, SnmpError> {
         let mut buf = vec![0u8; 65535];
         for _attempt in 0..=self.retries {
-            self.socket.send(message).await?;
+            if cfg!(windows) {
+                self.socket.send_to(message, self.addr).await?;
+            } else {
+                self.socket.send(message).await?;
+            }
             let deadline = tokio::time::Instant::now() + self.timeout;
-            while let Ok(Ok(n)) = tokio::time::timeout_at(deadline, self.socket.recv(&mut buf)).await {
+            while let Ok(Ok((n, sender))) = tokio::time::timeout_at(deadline, self.socket.recv_from(&mut buf)).await {
+                if sender != self.addr {
+                    continue;
+                }
                 if reply_id(&buf[..n]) == Some(id) {
                     return Ok(buf[..n].to_vec());
                 }

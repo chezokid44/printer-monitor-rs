@@ -195,7 +195,7 @@ Three roles, stored in a plain `role` column on the user:
 | Dashboard, printer reports, CSV export | yes | yes | yes |
 | Add, edit and scan printers | - | yes | yes |
 | Delete and restore printers | - | - | yes |
-| Users, SNMP profiles, settings, logs | - | - | yes |
+| Users, sites, SNMP profiles, settings, logs | - | - | yes |
 
 An Operator never sees SNMP credentials, but can choose which profile a printer uses and what address
 it's polled at. Someone who points a printer entry at a machine they control could capture an
@@ -223,8 +223,25 @@ those on upgrade. If you run `poll` from your own cron job, remove it or set the
 ## Default SNMP community
 
 Managers can set one SNMPv2c community on the **Settings** page. It's used for every printer with no
-SNMP credential profile selected; selecting any profile on a printer overrides it, and **Don't use
-SNMP for this printer** opts one out (e.g. IPP-only printers). It's stored encrypted, like profiles.
+SNMP credential profile selected, and as a fallback when a printer's SNMPv3 profiles fail. Selecting
+only SNMPv1/v2c profiles on a printer overrides it, and **Don't use SNMP for this printer** opts one
+out (e.g. IPP-only printers). So a printer with SNMPv3 is asked over v3, then v2c, and if both fail its
+status and supplies come from IPP, as long as IPP is enabled for it. Communities are sent unencrypted,
+so leave the default unset if you use SNMPv3 to avoid that. It's stored encrypted, like profiles.
+
+## Sites: finding printers on your subnets
+
+Managers can add **Sites**, each with a name and one or more subnets (e.g. `192.168.1.0/24`; private
+networks only, up to 4096 addresses per site). Every address is asked over IPP (port 631) first and,
+only if no printer answers there, over SNMP (port 161). Nothing is pinged. Printers found are listed on
+the site's page; tick the ones to monitor, or add them all. The site's name becomes their location.
+
+- Sites are scanned when added and then every 24 hours. **Settings** changes the interval or turns off
+  all subnet scans; each site also has its own switch. Turning either off stops a running scan.
+- SNMP uses the default community, or the profile chosen for the site (with the default as a fallback
+  for SNMPv3). It's sent to every address that
+  isn't found over IPP, so use a read-only one, or SNMPv3.
+- This only finds printers. Those you add are then monitored like any other, on the normal schedule.
 
 ## Printer details
 

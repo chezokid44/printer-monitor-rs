@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% block head_title %}{% if site_id.is_some() %}Edit site{% else %}Add site{% endif %} - Printer Monitor{% endblock %}
+{% block content %}
+
+<p>{% if let Some(id) = site_id %}<a href="/sites/{{ id }}">&larr; Back to site</a>{% else %}<a href="/sites">&larr; Back to sites</a>{% endif %}</p>
+<h1>{% if site_id.is_some() %}Edit site{% else %}Add a site{% endif %}</h1>
+
+{% if !errors.is_empty() %}
+<ul class="errorlist">
+  {% for e in errors %}<li>{{ e }}</li>{% endfor %}
+</ul>
+{% endif %}
+
+<form method="post" class="plain" style="max-width:560px;">
+  <p>
+    <label for="id_name">Name</label>
+    <input type="text" id="id_name" name="name" value="{{ name }}" maxlength="150" required autofocus>
+    <span class="muted">Printers added from this site get this as their location.</span>
+  </p>
+  <p>
+    <label for="id_subnets">Subnets</label>
+    <textarea id="id_subnets" name="subnets" rows="4" maxlength="1000" placeholder="192.168.1.0/24" required>{{ subnets }}</textarea>
+    <span class="muted">One per line, or separated by commas. Private networks only, up to {{ max_addresses }} addresses per site.</span>
+  </p>
+  <p>
+    <label for="id_snmp_profile_id">SNMP credentials</label>
+    <select id="id_snmp_profile_id" name="snmp_profile_id">
+      <option value="">Default SNMP community (from Settings)</option>
+      {% for p in profiles %}<option value="{{ p.id }}" {% if p.selected %}selected{% endif %}>{{ p.label }}</option>{% endfor %}
+    </select>
+    <span class="muted">Sent to every address that isn't found over IPP, and used for printers added from this site. If an SNMPv3 profile fails, the default community is tried next.</span>
+  </p>
+  <p class="checkbox-row">
+    <input type="checkbox" id="id_scan_enabled" name="scan_enabled" value="true" {% if scan_enabled %}checked{% endif %}>
+    <label for="id_scan_enabled" style="margin:0;">Scan this site for printers</label>
+  </p>
+  <button type="submit" class="btn">{% if site_id.is_some() %}Save changes{% else %}Add site{% endif %}</button>
+  {% if site_id.is_none() %}<span class="muted">The first scan starts within a few seconds.</span>{% endif %}
+</form>
+{% endblock %}
