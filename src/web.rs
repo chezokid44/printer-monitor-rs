@@ -1,12 +1,10 @@
 //! The web dashboard: login (admin/manager-created accounts only, no public
 //! sign-up -- mirrors the Django version's "admin creates accounts"
 //! choice), a fleet-overview dashboard with charts, a per-printer report
-//! page (on-screen + downloadable CSV), and manager-only pages to add a
-//! printer, an SNMP credential profile, or a user. There is no Django-admin
-//! equivalent here, so "add SNMP profile" and "add user" are new pages that
-//! didn't exist in the Python version (which used `/admin/` for both).
+//! page (on-screen + downloadable CSV), adding and editing printers, settings
+//! and logs. Users and SNMP profiles are in web_accounts.rs.
 //!
-//! Sessions are a signed cookie holding the user's id (via
+//! Sessions are a signed cookie holding the user's id and session version (via
 //! `axum-extra`'s `SignedCookieJar`) -- there is no CSRF token implemented
 //! (the Django version relies on Django's built-in middleware for this);
 //! the session cookie defaults to `SameSite=Lax`, which blocks the classic
@@ -35,7 +33,7 @@ use crate::discover::SiteScans;
 use crate::details::{self, PrinterDetails};
 use crate::folders::{Link, Place, PlaceOption, Places, PrinterGroup, Printers};
 use crate::models::{
-    LogLevel, LogSource, NewLogEntry, PollResult, Printer, PrinterInput, Role, SnmpCredentialProfile, SnmpVersionChoice, User,
+    LogLevel, LogSource, NewLogEntry, PollResult, Printer, PrinterInput, SnmpCredentialProfile, User,
 };
 use crate::poll::{self, PollingConfig};
 
@@ -72,8 +70,6 @@ pub fn build_router(state: AppState) -> Router {
         .route("/printers/:id/restore", post(restore_printer_post))
         .route("/printers/:id", get(printer_report))
         .route("/printers/:id/report.csv", get(printer_report_csv))
-        .route("/snmp-profiles/add", get(add_snmp_profile_get).post(add_snmp_profile_post))
-        .route("/users/add", get(add_user_get).post(add_user_post))
         .route("/settings", get(settings_get))
         .route("/settings/schedule", post(schedule_post))
         .route("/settings/snmp", post(default_community_post))
@@ -83,13 +79,35 @@ pub fn build_router(state: AppState) -> Router {
         .route("/logs/stream", get(logs_stream))
         .merge(crate::web_sites::routes())
         .merge(crate::folders::routes())
+        .merge(crate::web_accounts::routes())
         .with_state(state)
 }
 
 pub(crate) async fn current_user(state: &AppState, jar: &SignedCookieJar) -> Option<User> {
     let cookie = jar.get("session")?;
-    let user_id: i64 = cookie.value().parse().ok()?;
-    state.db.get_user_by_id(user_id).await.ok().flatten()
+    let (user_id, version) = parse_session(cookie.value())?;
+    state.db.get_user_by_id(user_id).await.ok().flatten().filter(|u| u.session_version == version)
+}
+
+/// `id` or `id.version`. The version goes up when the password changes, which
+/// ends older sessions. It's left out while 0, as in cookies from before it
+/// was added.
+fn session_value(user: &User) -> String {
+    match user.session_version {
+        0 => user.id.to_string(),
+        version => format!("{}.{version}", user.id),
+    }
+}
+
+fn parse_session(value: &str) -> Option<(i64, i64)> {
+    let (id, version) = value.split_once('.').unwrap_or((value, "0"));
+    Some((id.parse().ok()?, version.parse().ok()?))
+}
+
+pub(crate) fn session_cookie(user: &User) -> Cookie<'static> {
+    // SameSite=Lax is this app's only CSRF mitigation (see README), so set
+    // it explicitly rather than relying on browser defaults.
+    Cookie::build(("session", session_value(user))).path("/").http_only(true).same_site(SameSite::Lax).build()
 }
 
 fn safe_redirect_target(next: &str) -> &str {
@@ -176,10 +194,7 @@ async fn login_post(State(state): State<AppState>, jar: SignedCookieJar, Form(bo
         .into_response();
     }
     let user = user.expect("checked Some above");
-    // SameSite=Lax is this app's only CSRF mitigation (see README), so set
-    // it explicitly rather than relying on browser defaults.
-    let cookie = Cookie::build(("session", user.id.to_string())).path("/").http_only(true).same_site(SameSite::Lax).build();
-    let jar = jar.add(cookie);
+    let jar = jar.add(session_cookie(&user));
     (jar, Redirect::to(safe_redirect_target(&body.next))).into_response()
 }
 
@@ -1329,230 +1344,6 @@ async fn deleted_printers_get(State(state): State<AppState>, jar: SignedCookieJa
         can_edit_printers: true,
         retention_days: DELETED_PRINTER_RETENTION_DAYS,
         printers,
-    }
-    .into_response()
-}
-
-// -----------------------------------------------------------------------
-// Add SNMP credential profile (manager only -- replaces the Django-admin
-// page for this model, which has no equivalent here)
-// -----------------------------------------------------------------------
-
-struct SelectOption {
-    value: String,
-    label: String,
-    selected: bool,
-}
-
-#[derive(Template)]
-#[template(path = "add_snmp_profile.html")]
-struct AddSnmpProfileTemplate {
-    current_username: Option<String>,
-    can_manage: bool,
-    can_edit_printers: bool,
-    errors: Vec<String>,
-    name: String,
-    version: String,
-    community: String,
-    snmp_username: String,
-    auth_protocol_options: Vec<SelectOption>,
-    auth_password: String,
-    priv_protocol_options: Vec<SelectOption>,
-    priv_password: String,
-    context_name: String,
-    context_engine_id: String,
-}
-
-#[derive(Deserialize, Default)]
-struct SnmpProfileFormBody {
-    #[serde(default)]
-    name: String,
-    #[serde(default)]
-    version: String,
-    #[serde(default)]
-    community: String,
-    #[serde(default)]
-    username: String,
-    #[serde(default)]
-    auth_protocol: String,
-    #[serde(default)]
-    auth_password: String,
-    #[serde(default)]
-    priv_protocol: String,
-    #[serde(default)]
-    priv_password: String,
-    #[serde(default)]
-    context_name: String,
-    #[serde(default)]
-    context_engine_id: String,
-}
-
-fn auth_protocol_options(selected: &str) -> Vec<SelectOption> {
-    [("none", "None"), ("md5", "MD5 (HMAC-MD5-96)"), ("sha", "SHA-1 (HMAC-SHA-96)"), ("sha224", "SHA-224"), ("sha256", "SHA-256"), ("sha384", "SHA-384"), ("sha512", "SHA-512")]
-        .into_iter()
-        .map(|(value, label)| SelectOption { value: value.to_string(), label: label.to_string(), selected: value == selected })
-        .collect()
-}
-
-fn priv_protocol_options(selected: &str) -> Vec<SelectOption> {
-    [("none", "None"), ("des", "DES-CBC"), ("aes128", "AES-128-CFB")]
-        .into_iter()
-        .map(|(value, label)| SelectOption { value: value.to_string(), label: label.to_string(), selected: value == selected })
-        .collect()
-}
-
-async fn add_snmp_profile_get(State(state): State<AppState>, jar: SignedCookieJar) -> Response {
-    let user = match require_manager(&state, &jar).await {
-        Ok(u) => u,
-        Err(r) => return r,
-    };
-    AddSnmpProfileTemplate {
-        current_username: Some(user.username),
-        can_manage: true,
-        can_edit_printers: true,
-        errors: Vec::new(),
-        name: String::new(),
-        version: "v2c".to_string(),
-        community: String::new(),
-        snmp_username: String::new(),
-        auth_protocol_options: auth_protocol_options("none"),
-        auth_password: String::new(),
-        priv_protocol_options: priv_protocol_options("none"),
-        priv_password: String::new(),
-        context_name: String::new(),
-        context_engine_id: String::new(),
-    }
-    .into_response()
-}
-
-async fn add_snmp_profile_post(State(state): State<AppState>, jar: SignedCookieJar, Form(body): Form<SnmpProfileFormBody>) -> Response {
-    let user = match require_manager(&state, &jar).await {
-        Ok(u) => u,
-        Err(r) => return r,
-    };
-    let db = &state.db;
-
-    let mut errors = Vec::new();
-    let name = body.name.trim().to_string();
-    if name.is_empty() {
-        errors.push("Name is required.".to_string());
-    }
-    let version = SnmpVersionChoice::from_str(&body.version);
-
-    let profile = SnmpCredentialProfile {
-        id: 0,
-        name: name.clone(),
-        version,
-        community: body.community.trim().to_string(),
-        username: body.username.trim().to_string(),
-        auth_protocol: if body.auth_protocol.is_empty() { "none".to_string() } else { body.auth_protocol.clone() },
-        auth_password: body.auth_password.clone(),
-        priv_protocol: if body.priv_protocol.is_empty() { "none".to_string() } else { body.priv_protocol.clone() },
-        priv_password: body.priv_password.clone(),
-        context_name: body.context_name.trim().to_string(),
-        context_engine_id: body.context_engine_id.trim().to_string(),
-        created_at: Utc::now(),
-        updated_at: Utc::now(),
-    };
-    for (_field, msg) in profile.validate() {
-        errors.push(msg);
-    }
-
-    if errors.is_empty() {
-        match db.create_snmp_profile(&profile).await {
-            Ok(_) => return Redirect::to("/printers/add").into_response(),
-            Err(e) => errors.push(format!("Could not save profile: {e}")),
-        }
-    }
-
-    AddSnmpProfileTemplate {
-        current_username: Some(user.username),
-        can_manage: true,
-        can_edit_printers: true,
-        errors,
-        name,
-        version: profile.version.as_str().to_string(),
-        community: profile.community,
-        snmp_username: profile.username,
-        auth_protocol_options: auth_protocol_options(&profile.auth_protocol),
-        auth_password: profile.auth_password,
-        priv_protocol_options: priv_protocol_options(&profile.priv_protocol),
-        priv_password: profile.priv_password,
-        context_name: profile.context_name,
-        context_engine_id: profile.context_engine_id,
-    }
-    .into_response()
-}
-
-// -----------------------------------------------------------------------
-// Add user (manager only -- also new; the Django version used
-// /admin/auth/user/add/ plus its Groups page for this)
-// -----------------------------------------------------------------------
-
-#[derive(Template)]
-#[template(path = "add_user.html")]
-struct AddUserTemplate {
-    current_username: Option<String>,
-    can_manage: bool,
-    can_edit_printers: bool,
-    errors: Vec<String>,
-    username_value: String,
-    role: String,
-}
-
-#[derive(Deserialize, Default)]
-struct AddUserFormBody {
-    #[serde(default)]
-    username: String,
-    #[serde(default)]
-    password: String,
-    #[serde(default)]
-    role: String,
-}
-
-async fn add_user_get(State(state): State<AppState>, jar: SignedCookieJar) -> Response {
-    let user = match require_manager(&state, &jar).await {
-        Ok(u) => u,
-        Err(r) => return r,
-    };
-    AddUserTemplate { current_username: Some(user.username), can_manage: true, can_edit_printers: true, errors: Vec::new(), username_value: String::new(), role: "viewer".to_string() }
-        .into_response()
-}
-
-async fn add_user_post(State(state): State<AppState>, jar: SignedCookieJar, Form(body): Form<AddUserFormBody>) -> Response {
-    let user = match require_manager(&state, &jar).await {
-        Ok(u) => u,
-        Err(r) => return r,
-    };
-    let db = &state.db;
-
-    let mut errors = Vec::new();
-    let username = body.username.trim().to_string();
-    if username.is_empty() {
-        errors.push("Username is required.".to_string());
-    }
-    if body.password.len() < 8 {
-        errors.push("Password must be at least 8 characters.".to_string());
-    }
-    let role = Role::from_str_opt(&body.role).unwrap_or(Role::Viewer);
-
-    if errors.is_empty() {
-        match crypto::hash_password(&body.password) {
-            Ok(hash) => match db.create_user(&username, &hash, role).await {
-                Ok(_) => return Redirect::to("/").into_response(),
-                Err(_) => errors.push("That username is already taken, or the account could not be created.".to_string()),
-            },
-            Err(e) => errors.push(format!("Could not hash password: {e}")),
-        }
-    }
-
-    AddUserTemplate {
-        current_username: Some(user.username),
-        can_manage: true,
-        can_edit_printers: true,
-        errors,
-        username_value: username,
-        role: role.as_str().to_string(),
     }
     .into_response()
 }

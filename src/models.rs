@@ -60,6 +60,8 @@ pub struct User {
     pub password_hash: String,
     pub role: Role,
     pub created_at: DateTime<Utc>,
+    /// Goes up when the password changes, ending older sessions.
+    pub session_version: i64,
 }
 
 // ---------------------------------------------------------------------

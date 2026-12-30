@@ -11,7 +11,7 @@
 //! account -- there's no public sign-up page and no Django-admin-created
 //! superuser to fall back on, so it talks to the database directly rather
 //! than going through the web login. After that first Manager account
-//! exists, further accounts are normally added from the "Add user" page.
+//! exists, further accounts are normally added from the Users page.
 //!
 //! `main()` is deliberately a plain, non-async, non-`#[tokio::main]`
 //! function. On Windows, `service run` (what the Service Control Manager
@@ -30,6 +30,7 @@ mod poll;
 mod protocols;
 mod server;
 mod web;
+mod web_accounts;
 mod web_sites;
 
 #[cfg(windows)]
@@ -107,7 +108,7 @@ enum Command {
     },
     /// Create a user account. Use this to bootstrap the first Manager --
     /// after that, further accounts are normally added from the web UI's
-    /// "Add user" page.
+    /// Users page.
     CreateUser {
         #[arg(long)]
         username: String,

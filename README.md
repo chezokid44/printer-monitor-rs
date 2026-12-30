@@ -202,10 +202,13 @@ it's polled at. Someone who points a printer entry at a machine they control cou
 SNMPv1/v2c community string (including the default one) that way, so give the role only to people you'd trust with those.
 
 There's no public sign-up; accounts are
-created by an existing Manager from the "Add user" page, or via `create-user` for the first one.
+created by an existing Manager from the **Users** page, or via `create-user` for the first one. Managers
+can also change a user's name, role or password there. A new password signs that user out everywhere. The
+only remaining manager can't be given another role.
 
-Because there's no Django-admin equivalent in this version, SNMP credential profiles -- which the
-Python build managed from `/admin/` -- get their own manager-only "Add SNMP profile" page instead.
+Managers add and edit SNMP credential profiles on the **SNMP profiles** page. Saved secrets are never shown;
+leave one blank when editing to keep it. A change applies to every printer and site using the profile,
+from the next scan.
 
 ## Scanning: schedule and "Scan now"
 
