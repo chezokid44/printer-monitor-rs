@@ -14,13 +14,13 @@
 {% else if !scan_enabled %}
 <p><span class="badge unknown">Scans are off for this site</span></p>
 {% else %}
-<p class="muted">Scanned every {{ interval_hours }} hour(s).</p>
+<p class="muted">Scanned every {{ interval_hours }} hour(s){% if slow_scan %}, slowly{% endif %}{% if ipp_only %}, over IPP only{% endif %}.</p>
 {% endif %}
 <p class="muted">
   {% if let Some(t) = last_scan %}Last scan started {{ t }}.{% else %}Not scanned yet.{% endif %}
   {% if scanning.is_none() && !last_result.is_empty() %}{{ last_result }}.{% endif %}
 </p>
-{% if !has_snmp %}
+{% if !has_snmp && !ipp_only %}
 <p class="muted">Only printers that answer over IPP will be found: there's no default SNMP community in <a href="/settings">Settings</a>, and this site has no SNMP profile.</p>
 {% endif %}
 

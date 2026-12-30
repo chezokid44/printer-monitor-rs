@@ -165,6 +165,7 @@ impl Db {
         // doc comment for why.
         self.ensure_printer_deleted_at_column().await?;
         self.ensure_printer_snmp_disabled_column().await?;
+        self.ensure_site_option_columns().await?;
         Ok(())
     }
 
@@ -186,27 +187,36 @@ impl Db {
     /// need this same existence-check dance a second time for little
     /// benefit.
     async fn ensure_printer_deleted_at_column(&self) -> Result<(), DbError> {
-        self.ensure_printer_column("deleted_at", "TEXT NULL", "VARCHAR(30) NULL").await
+        self.ensure_column("printers", "deleted_at", "TEXT NULL", "VARCHAR(30) NULL").await
     }
 
     /// Added after 0.1.0.
     async fn ensure_printer_snmp_disabled_column(&self) -> Result<(), DbError> {
-        self.ensure_printer_column("snmp_disabled", "INTEGER NOT NULL DEFAULT 0", "SMALLINT NOT NULL DEFAULT 0").await
+        self.ensure_column("printers", "snmp_disabled", "INTEGER NOT NULL DEFAULT 0", "SMALLINT NOT NULL DEFAULT 0").await
     }
 
-    /// Adds a column to `printers` unless it's already there. `column` and
-    /// the definitions go into the SQL as they are: constants only.
-    async fn ensure_printer_column(&self, column: &str, sqlite_def: &str, mysql_def: &str) -> Result<(), DbError> {
+    /// Added after 0.3.0.
+    async fn ensure_site_option_columns(&self) -> Result<(), DbError> {
+        for column in ["slow_scan", "ipp_only"] {
+            self.ensure_column("sites", column, "INTEGER NOT NULL DEFAULT 0", "SMALLINT NOT NULL DEFAULT 0").await?;
+        }
+        Ok(())
+    }
+
+    /// Adds a column unless it's already there. The names and definitions
+    /// go into the SQL as they are: constants only.
+    async fn ensure_column(&self, table: &str, column: &str, sqlite_def: &str, mysql_def: &str) -> Result<(), DbError> {
         let exists = match self.dialect {
             Dialect::Sqlite => {
-                let rows = sqlx::query("PRAGMA table_info(printers)").fetch_all(&self.pool).await?;
+                let rows = sqlx::query(&format!("PRAGMA table_info({table})")).fetch_all(&self.pool).await?;
                 rows.iter().any(|r| r.try_get::<String, _>("name").map(|n| n == column).unwrap_or(false))
             }
             Dialect::MySql => {
                 let row = sqlx::query(
                     "SELECT COUNT(*) AS c FROM information_schema.columns \
-                     WHERE table_schema = DATABASE() AND table_name = 'printers' AND column_name = ?",
+                     WHERE table_schema = DATABASE() AND table_name = ? AND column_name = ?",
                 )
+                .bind(table)
                 .bind(column)
                 .fetch_one(&self.pool)
                 .await?;
@@ -220,7 +230,7 @@ impl Db {
             Dialect::Sqlite => sqlite_def,
             Dialect::MySql => mysql_def,
         };
-        sqlx::query(&format!("ALTER TABLE printers ADD COLUMN {column} {definition}")).execute(&self.pool).await?;
+        sqlx::query(&format!("ALTER TABLE {table} ADD COLUMN {column} {definition}")).execute(&self.pool).await?;
         Ok(())
     }
 
@@ -1303,13 +1313,15 @@ impl Db {
             name: r.try_get("name")?,
             subnets: r.try_get("subnets")?,
             scan_enabled: r.try_get::<i64, _>("scan_enabled")? != 0,
+            slow_scan: r.try_get::<i64, _>("slow_scan")? != 0,
+            ipp_only: r.try_get::<i64, _>("ipp_only")? != 0,
             snmp_profile_id: r.try_get("snmp_profile_id")?,
             last_scan_started_at: started.and_then(|s| parse_ts(&s).ok()),
             last_result: r.try_get("last_result")?,
         })
     }
 
-    const SITE_COLUMNS: &'static str = "id, name, subnets, scan_enabled, snmp_profile_id, last_scan_started_at, last_result";
+    const SITE_COLUMNS: &'static str = "id, name, subnets, scan_enabled, slow_scan, ipp_only, snmp_profile_id, last_scan_started_at, last_result";
 
     pub async fn list_sites(&self) -> Result<Vec<Site>, DbError> {
         let sql = format!("SELECT {} FROM sites ORDER BY name, id", Self::SITE_COLUMNS);
@@ -1323,10 +1335,12 @@ impl Db {
 
     pub async fn create_site(&self, input: &SiteInput) -> Result<i64, DbError> {
         let mut tx = self.pool.begin().await?;
-        sqlx::query("INSERT INTO sites (name, subnets, scan_enabled, snmp_profile_id, created_at) VALUES (?, ?, ?, ?, ?)")
+        sqlx::query("INSERT INTO sites (name, subnets, scan_enabled, slow_scan, ipp_only, snmp_profile_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
             .bind(&input.name)
             .bind(&input.subnets)
             .bind(bool_to_i64(input.scan_enabled))
+            .bind(bool_to_i64(input.slow_scan))
+            .bind(bool_to_i64(input.ipp_only))
             .bind(input.snmp_profile_id)
             .bind(now_string())
             .execute(&mut *tx)
@@ -1337,10 +1351,12 @@ impl Db {
     }
 
     pub async fn update_site(&self, id: i64, input: &SiteInput) -> Result<(), DbError> {
-        sqlx::query("UPDATE sites SET name = ?, subnets = ?, scan_enabled = ?, snmp_profile_id = ? WHERE id = ?")
+        sqlx::query("UPDATE sites SET name = ?, subnets = ?, scan_enabled = ?, slow_scan = ?, ipp_only = ?, snmp_profile_id = ? WHERE id = ?")
             .bind(&input.name)
             .bind(&input.subnets)
             .bind(bool_to_i64(input.scan_enabled))
+            .bind(bool_to_i64(input.slow_scan))
+            .bind(bool_to_i64(input.ipp_only))
             .bind(input.snmp_profile_id)
             .bind(id)
             .execute(&self.pool)
