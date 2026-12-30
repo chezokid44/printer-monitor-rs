@@ -2,8 +2,9 @@
 {% block head_title %}{{ name }} - Printer Monitor{% endblock %}
 {% block content %}
 
-<p><a href="/sites">&larr; Back to sites</a></p>
+<p>{% if can_manage %}<a href="/sites">&larr; Back to sites</a>{% else %}<a href="/">&larr; Back to dashboard</a>{% endif %}</p>
 <h1>{{ name }}</h1>
+{% if can_manage %}
 <p class="muted">{{ subnets }}</p>
 {% if let Some(n) = added %}<p><strong>{{ n }} printer(s) added.</strong></p>{% endif %}
 
@@ -33,12 +34,30 @@
     <button type="submit" class="btn secondary">Turn scans {% if scan_enabled %}off{% else %}on{% endif %}</button>
   </form>
   <a class="btn secondary" href="/sites/{{ id }}/edit">Edit site</a>
-  <form method="post" action="/sites/{{ id }}/delete" style="display:inline;" onsubmit="return confirm('Delete this site? Printers already added from it stay.');">
+  <form method="post" action="/sites/{{ id }}/delete" style="display:inline;" onsubmit="return confirm('Delete this site? Its printers stay, with no site.');">
     <button type="submit" class="btn secondary">Delete site</button>
   </form>
 </div>
 
-<div class="section-title">Printers found</div>
+{% endif %}
+<div class="section-title">Printers at this site ({{ printers.len() }})</div>
+<table>
+  <tr><th>Name</th><th>IP address</th><th>Location</th><th>Status</th><th>Last polled</th></tr>
+  {% for p in printers %}
+  {% include "_printer_row.html" %}
+  {% endfor %}
+  {% if printers.is_empty() %}
+  <tr><td colspan="5" class="muted">None yet.{% if can_edit_printers %} Choose this site when adding or editing a printer{% if can_manage %}, or add them from the list below{% endif %}.{% endif %}</td></tr>
+  {% endif %}
+</table>
+{% if can_manage %}
+{% if unassigned > 0 %}
+<form method="post" action="/sites/{{ id }}/claim-printers">
+  <p>{{ unassigned }} monitored printer(s) on these subnets have no site. <button type="submit" class="btn secondary">Put them in this site</button></p>
+</form>
+{% endif %}
+
+<div class="section-title">Printers found by scans</div>
 <form method="post" action="/sites/{{ id }}/add-printers">
   <table>
     <tr><th>Add</th><th>IP address</th><th>Model</th><th>Serial number</th><th>Found over</th><th>Last seen</th></tr>
@@ -71,5 +90,6 @@
     if (!document.querySelector('input[type=checkbox]:checked')) location.replace('/sites/{{ id }}');
   }, 3000);
 </script>
+{% endif %}
 {% endif %}
 {% endblock %}

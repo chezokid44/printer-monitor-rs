@@ -24,6 +24,7 @@
     <label for="id_hostname">Hostname</label>
     <input type="text" id="id_hostname" name="hostname" value="{{ hostname }}">
   </p>
+  {% include "_site_field.html" %}
   <p>
     <label for="id_location">Location</label>
     <input type="text" id="id_location" name="location" value="{{ location }}">
@@ -90,4 +91,26 @@
   </p>
   <button type="submit" class="btn">Add printer</button>
 </form>
+<script>
+(function() {
+  // Selects the site whose subnets contain the address, until someone
+  // chooses a site themselves.
+  const ip = document.getElementById('id_ip_address');
+  const site = document.getElementById('id_site_id');
+  if (site.options.length < 2 || site.value) return;
+  let chosen = false;
+  site.addEventListener('change', () => { chosen = true; });
+  ip.addEventListener('input', async () => {
+    const address = ip.value.trim();
+    let match = '';
+    if (/^\d+\.\d+\.\d+\.\d+$/.test(address)) {
+      try {
+        const r = await fetch('/sites/match?ip=' + encodeURIComponent(address));
+        if (r.ok) match = await r.text();
+      } catch (e) { /* leave it at None */ }
+    }
+    if (!chosen && ip.value.trim() === address) site.value = match;
+  });
+})();
+</script>
 {% endblock %}

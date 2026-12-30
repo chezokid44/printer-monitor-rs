@@ -44,25 +44,17 @@
 <div class="section-title">Printers</div>
 <table>
   <tr><th>Name</th><th>IP address</th><th>Location</th><th>Status</th><th>Last polled</th></tr>
-  {% for p in printers %}
-  <tr>
-    <td><a href="/printers/{{ p.id }}">{{ p.name }}</a></td>
-    <td>{{ p.ip_address }}</td>
-    <td>{% if p.location.is_empty() %}-{% else %}{{ p.location }}{% endif %}</td>
-    <td>
-      {% if p.status_label == "never" %}
-        <span class="badge unknown">never polled</span>
-      {% else if p.status_label == "online" %}
-        <span class="badge online">online</span>
-      {% else %}
-        <span class="badge offline">offline</span>
-      {% endif %}
-      {% if let Some(msg) = p.status_message %}<span class="muted"> {{ msg }}</span>{% endif %}
-    </td>
-    <td>{% if let Some(t) = p.last_polled %}{{ t }}{% else %}-{% endif %}</td>
-  </tr>
+  {% for g in groups %}
+  {% if let Some((site_id, site_name)) = g.site %}
+  <tr class="group"><th colspan="5"><a href="/sites/{{ site_id }}">{{ site_name }}</a> <span class="muted">({{ g.printers.len() }})</span></th></tr>
+  {% else if groups.len() > 1 %}
+  <tr class="group"><th colspan="5">No site <span class="muted">({{ g.printers.len() }})</span></th></tr>
+  {% endif %}
+  {% for p in g.printers %}
+  {% include "_printer_row.html" %}
   {% endfor %}
-  {% if printers.is_empty() %}
+  {% endfor %}
+  {% if groups.is_empty() %}
   <tr><td colspan="5" class="muted">No printers yet.{% if can_edit_printers %} <a href="/printers/add">Add one</a>.{% endif %}</td></tr>
   {% endif %}
 </table>

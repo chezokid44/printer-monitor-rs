@@ -62,6 +62,8 @@ Constraints learned from running it:
   `app_settings` row edited on the Settings page. Don't add external timers back.
 - Subnet scans for printers (`src/discover.rs`, pages in `src/web_sites.rs`) ask over IPP, then SNMP.
   Never ping there: the user doesn't want it.
+- The site and printer tree on the left (`/tree`, script in `templates/base.html`) is visible to all roles.
+  Its right-click menu only offers what the role allows; the routes behind it do the real checks.
 - DB writes happen on the calling task/request, not inside concurrently
   spawned per-printer poll tasks (avoids SQLite write contention) — see
   `run_poll` in `src/poll.rs` for the established pattern before changing it.

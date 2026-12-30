@@ -195,7 +195,7 @@ Three roles, stored in a plain `role` column on the user:
 | Dashboard, printer reports, CSV export | yes | yes | yes |
 | Add, edit and scan printers | - | yes | yes |
 | Delete and restore printers | - | - | yes |
-| Users, sites, SNMP profiles, settings, logs | - | - | yes |
+| Users, subnet scans, SNMP profiles, settings, logs | - | - | yes |
 
 An Operator never sees SNMP credentials, but can choose which profile a printer uses and what address
 it's polled at. Someone who points a printer entry at a machine they control could capture an
@@ -234,8 +234,15 @@ so leave the default unset if you use SNMPv3 to avoid that. It's stored encrypte
 Managers can add **Sites**, each with a name and one or more subnets (e.g. `192.168.1.0/24`; private
 networks only, up to 4096 addresses per site). Every address is asked over IPP (port 631) first and,
 only if no printer answers there, over SNMP (port 161). Nothing is pinged. Printers found are listed on
-the site's page; tick the ones to monitor, or add them all. The site's name becomes their location.
+the site's page; tick the ones to monitor, or add them all. They're listed under the site.
 
+- Every page lists the sites as folders on the left, with their printers and whether each is online.
+  Everyone can see them; click a printer for its details and reports, or a site for its printers.
+- Right-click a site or printer there for the actions your role allows, such as adding a printer to a
+  site, editing or scanning. **+ New** above the list adds a printer or site.
+- The dashboard groups printers by site too. Managers and operators choose a printer's site when adding or
+  editing it. When adding, the site whose subnets contain the IP address is selected, or else None.
+- Printers that were added before their site can be put in it with one button on the site's page.
 - Sites are scanned when added and then every 24 hours. **Settings** changes the interval or turns off
   all subnet scans; each site also has its own switch. Turning either off stops a running scan.
 - SNMP uses the default community, or the profile chosen for the site (with the default as a fallback
