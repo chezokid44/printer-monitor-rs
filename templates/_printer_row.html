@@ -1,0 +1,16 @@
+<tr>
+  <td><a href="/printers/{{ p.id }}">{{ p.name }}</a></td>
+  <td>{{ p.ip_address }}</td>
+  <td>{% if p.location.is_empty() %}-{% else %}{{ p.location }}{% endif %}</td>
+  <td>
+    {% if p.status_label == "never" %}
+      <span class="badge unknown">never polled</span>
+    {% else if p.status_label == "online" %}
+      <span class="badge online">online</span>
+    {% else %}
+      <span class="badge offline">offline</span>
+    {% endif %}
+    {% if let Some(msg) = p.status_message %}<span class="muted"> {{ msg }}</span>{% endif %}
+  </td>
+  <td>{% if let Some(t) = p.last_polled %}{{ t }}{% else %}-{% endif %}</td>
+</tr>

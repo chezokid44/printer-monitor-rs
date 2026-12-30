@@ -195,6 +195,8 @@ pub struct Printer {
     pub ip_address: String,
     pub hostname: String,
     pub location: String,
+    /// The site it's listed under, if any.
+    pub site_id: Option<i64>,
     pub snmp_port: i32,
     /// Never use SNMP, not even with the default community.
     pub snmp_disabled: bool,
@@ -248,6 +250,8 @@ pub struct PrinterInput {
     pub ip_address: String,
     pub hostname: String,
     pub location: String,
+    /// The site it's listed under, if any.
+    pub site_id: Option<i64>,
     pub snmp_port: i32,
     /// Never use SNMP, not even with the default community.
     pub snmp_disabled: bool,

@@ -1,6 +1,7 @@
-//! Sites pages (manager only): which subnets to search for printers, and the
-//! list of what was found, from which printers are added to monitoring. The
-//! search itself is in discover.rs.
+//! Sites pages: which subnets to search for printers, and the list of what
+//! was found, from which printers are added to monitoring. Manager only,
+//! except that everyone can see a site's printers. The search itself is in
+//! discover.rs.
 
 use std::collections::HashMap;
 use std::net::Ipv4Addr;
@@ -16,14 +17,16 @@ use serde::Deserialize;
 
 use crate::db::DbError;
 use crate::discover;
-use crate::models::{DiscoveredPrinter, PrinterInput, Site, SiteInput, User};
-use crate::web::{fmt_ts, log_admin_action, require_manager, AppState};
+use crate::models::{DiscoveredPrinter, Printer, PrinterInput, Site, SiteInput, User};
+use crate::web::{current_user, fmt_ts, log_admin_action, require_manager, require_printer_editor, AppState, PrinterRow};
 
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/sites", get(sites_get))
         .route("/sites/add", get(add_site_get).post(add_site_post))
+        .route("/sites/match", get(match_site_get))
         .route("/sites/:id", get(site_get))
+        .route("/sites/:id/claim-printers", post(claim_printers_post))
         .route("/sites/:id/edit", get(edit_site_get).post(edit_site_post))
         .route("/sites/:id/scan", post(scan_site_post))
         .route("/sites/:id/scanning", post(site_scanning_post))
@@ -329,6 +332,9 @@ struct SiteTemplate {
     scanning: Option<String>,
     last_scan: Option<String>,
     last_result: String,
+    printers: Vec<PrinterRow>,
+    /// Printers on this site's subnets that have no site.
+    unassigned: usize,
     found: Vec<FoundRow>,
     new_count: usize,
     added: Option<i64>,
@@ -341,12 +347,18 @@ struct SiteQuery {
 }
 
 async fn site_get(State(state): State<AppState>, jar: SignedCookieJar, Path(id): Path<i64>, Query(q): Query<SiteQuery>) -> Response {
-    let (user, site) = match manager_and_site(&state, &jar, id).await {
-        Ok(v) => v,
-        Err(r) => return r,
+    let Some(user) = current_user(&state, &jar).await else {
+        return Redirect::to("/login").into_response();
+    };
+    let site = match state.db.get_site(id).await {
+        Ok(Some(site)) => site,
+        Ok(None) => return (StatusCode::NOT_FOUND, "site not found").into_response(),
+        Err(e) => return db_error(e),
     };
     let page = async {
-        let monitored = monitored_ips(&state).await?;
+        let all = state.db.list_printers(true, None).await?;
+        let latest = state.db.latest_polls_by_printer().await?;
+        let monitored: HashMap<String, i64> = all.iter().map(|p| (p.ip_address.clone(), p.id)).collect();
         let mut found = state.db.list_discovered_printers(id).await?;
         found.sort_by_key(|f| (monitored.contains_key(&f.ip_address), f.ip_address.parse::<Ipv4Addr>().ok()));
         let found: Vec<FoundRow> = found
@@ -363,9 +375,11 @@ async fn site_get(State(state): State<AppState>, jar: SignedCookieJar, Path(id):
             .collect();
         Ok(SiteTemplate {
             current_username: Some(user.username),
-            can_manage: true,
-            can_edit_printers: true,
+            can_manage: user.role.is_manager(),
+            can_edit_printers: user.role.can_edit_printers(),
             id,
+            printers: all.iter().filter(|p| p.site_id == Some(id)).map(|p| PrinterRow::new(p, latest.get(&p.id))).collect(),
+            unassigned: without_site(&all, &site).count(),
             name: site.name,
             subnets: site.subnets,
             scan_enabled: site.scan_enabled,
@@ -383,6 +397,56 @@ async fn site_get(State(state): State<AppState>, jar: SignedCookieJar, Path(id):
         })
     };
     page.await.map(IntoResponse::into_response).unwrap_or_else(db_error)
+}
+
+/// Printers on the site's subnets that aren't listed under any site.
+fn without_site<'a>(printers: &'a [Printer], site: &Site) -> impl Iterator<Item = &'a Printer> {
+    let addresses = discover::parse_subnets(&site.subnets).unwrap_or_default();
+    let on_site = move |p: &&Printer| p.ip_address.parse::<Ipv4Addr>().is_ok_and(|ip| addresses.contains(&ip));
+    printers.iter().filter(|p| p.site_id.is_none()).filter(on_site)
+}
+
+/// Lists those printers under this site.
+async fn claim_printers_post(State(state): State<AppState>, jar: SignedCookieJar, Path(id): Path<i64>) -> Response {
+    let (user, site) = match manager_and_site(&state, &jar, id).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let claim = async {
+        for p in without_site(&state.db.list_printers(true, None).await?, &site) {
+            if state.db.put_printer_in_site(p.id, id).await? {
+                let message = format!("Printer '{}' put in site '{}' by {}", p.name, site.name, user.username);
+                log_admin_action(&state.db, Some(p.id), message).await;
+            }
+        }
+        Ok(())
+    };
+    match claim.await {
+        Ok(()) => Redirect::to(&format!("/sites/{id}")).into_response(),
+        Err(e) => db_error(e),
+    }
+}
+
+#[derive(Deserialize)]
+struct MatchQuery {
+    ip: String,
+}
+
+/// The id of the site whose subnets contain an address, or nothing. The
+/// "Add a printer" page selects it, so operators can use this too.
+async fn match_site_get(State(state): State<AppState>, jar: SignedCookieJar, Query(q): Query<MatchQuery>) -> Response {
+    if let Err(r) = require_printer_editor(&state, &jar).await {
+        return r;
+    }
+    let sites = match state.db.list_sites().await {
+        Ok(s) => s,
+        Err(e) => return db_error(e),
+    };
+    let Ok(ip) = q.ip.parse::<Ipv4Addr>() else {
+        return String::new().into_response();
+    };
+    let site = sites.iter().find(|s| discover::parse_subnets(&s.subnets).is_ok_and(|a| a.contains(&ip)));
+    site.map(|s| s.id.to_string()).unwrap_or_default().into_response()
 }
 
 /// "Scan now" for a site: starts the scan and returns straight away, as it
@@ -479,7 +543,8 @@ fn new_printer(f: &DiscoveredPrinter, site: &Site) -> PrinterInput {
         name: format!("{model} ({})", f.ip_address),
         ip_address: f.ip_address.clone(),
         hostname: String::new(),
-        location: site.name.clone(),
+        location: String::new(),
+        site_id: Some(site.id),
         snmp_port: 161,
         snmp_disabled: false,
         ipp_enabled: f.protocol == "ipp",

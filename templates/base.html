@@ -14,7 +14,41 @@
   nav { display: flex; align-items: center; }
   nav a { color: #cbd5e1; text-decoration: none; margin-left: 1.25rem; font-size: 0.92rem; }
   nav a:hover { color: #fff; }
-  main { padding: 1.5rem; max-width: 1200px; margin: 0 auto; }
+  main { padding: 1.5rem; max-width: 1200px; margin: 0 auto; flex: 1; min-width: 0; }
+  .layout { display: flex; align-items: flex-start; }
+  .side { width: 320px; flex: none; position: sticky; top: 0; height: 100vh; overflow-y: auto; padding: 0.75rem; background: #fff; border-right: 1px solid #d5dae1; font-size: 0.92rem; }
+  .side > details > summary { display: none; }
+  .side input { width: 100%; padding: 0.45rem 0.6rem; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 0.92rem; }
+  .side .tools { display: flex; gap: 0.5rem; margin-bottom: 0.5rem; }
+  .side .tools .btn { white-space: nowrap; padding: 0.45rem 0.75rem; }
+  .menu { position: fixed; z-index: 10; min-width: 190px; max-width: 300px; background: #fff; border: 1px solid #d5dae1; border-radius: 8px; box-shadow: 0 6px 20px rgba(0,0,0,0.18); padding: 0.3rem; }
+  .menu .title { padding: 0.35rem 0.6rem; font-weight: 600; font-size: 0.85rem; color: #64748b; overflow-wrap: anywhere; }
+  .menu button { display: block; width: 100%; text-align: left; border: none; background: none; padding: 0.45rem 0.6rem; border-radius: 5px; font: inherit; font-size: 0.92rem; color: #1f2430; cursor: pointer; }
+  .menu button:hover, .menu button:focus { background: #dbeafe; outline: none; }
+  .side a { color: #1f2430; text-decoration: none; }
+  .side a:hover { text-decoration: underline; }
+  .side .item, .side .folder summary { display: block; padding: 0.35rem 0.5rem; border-radius: 6px; overflow-wrap: anywhere; }
+  .side .item:hover, .side .folder summary:hover { background: #f1f4f8; }
+  .side .folder .item { margin-left: 2.1rem; }
+  .side .folder summary { cursor: pointer; list-style: none; }
+  .side .folder summary::-webkit-details-marker { display: none; }
+  .side .folder summary::before { content: '\25B8'; display: inline-block; width: 1rem; color: #64748b; }
+  .side .folder[open] summary::before { content: '\25BE'; }
+  .side .folder svg { width: 1.15rem; height: 1.15rem; vertical-align: -0.2rem; margin-right: 0.35rem; fill: #d99a16; }
+  .side .folder.empty svg { opacity: 0.45; }
+  .side .folder.empty summary::before { visibility: hidden; }
+  .side .item.current, .side summary:has(.current) { background: #dbeafe; font-weight: 600; }
+  .side [hidden] { display: none; }
+  .dot { display: inline-block; width: 0.6rem; height: 0.6rem; border-radius: 50%; margin-right: 0.5rem; background: #9ca3af; }
+  .dot.online { background: #16a34a; }
+  .dot.offline { background: #dc2626; }
+  @media (max-width: 900px) {
+    header, nav { flex-wrap: wrap; row-gap: 0.4rem; }
+    .layout { display: block; }
+    .side { width: auto; position: static; height: auto; max-height: 60vh; border-right: none; border-bottom: 1px solid #d5dae1; }
+    .side > details > summary { display: list-item; cursor: pointer; font-weight: 600; }
+    .side > details[open] > summary { margin-bottom: 0.5rem; }
+  }
   .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px,1fr)); gap: 1rem; margin-bottom: 1.5rem; }
   .card { background: #fff; border-radius: 10px; padding: 1rem 1.25rem; box-shadow: 0 1px 3px rgba(0,0,0,0.08); }
   .card .num { font-size: 1.8rem; font-weight: 700; }
@@ -39,6 +73,7 @@
   form.plain .checkbox-row { display: flex; align-items: center; gap: 0.5rem; }
   form.plain .checkbox-row input { width: auto; }
   .errorlist { color: #dc2626; font-size: 0.85rem; margin: 0.2rem 0 0; padding: 0; list-style: none; }
+  tr.group th { background: #e8edf5; font-size: 0.95rem; }
   .chart-box { background: #fff; border-radius: 10px; padding: 1rem; box-shadow: 0 1px 3px rgba(0,0,0,0.08); margin-bottom: 1.5rem; }
   details.panel { background: #fff; border-radius: 10px; padding: 1rem; box-shadow: 0 1px 3px rgba(0,0,0,0.08); margin-bottom: 1.5rem; }
   details.panel summary { cursor: pointer; font-weight: 700; font-size: 1.1rem; }
@@ -65,7 +100,7 @@
   <a class="brand" href="/">Printer Monitor</a>
   <nav>
     {% if let Some(name) = current_username %}
-      {% if can_edit_printers %}<a href="/printers/add">Add printer</a>{% endif %}{% if can_manage %}<a href="/snmp-profiles/add">Add SNMP profile</a><a href="/users/add">Add user</a><a href="/sites">Sites</a><a href="/settings">Settings</a><a href="/logs">Logs</a><a href="/printers/deleted">Deleted printers</a>{% endif %}
+      {% if can_manage %}<a href="/snmp-profiles/add">Add SNMP profile</a><a href="/users/add">Add user</a><a href="/sites">Sites</a><a href="/settings">Settings</a><a href="/logs">Logs</a><a href="/printers/deleted">Deleted printers</a>{% endif %}
       <span class="muted" style="margin-left:1.25rem;color:#cbd5e1;">{{ name }}</span>
       <form method="post" action="/logout" style="display:inline;">
         <button type="submit" class="btn secondary" style="margin-left:0.75rem;">Log out</button>
@@ -73,8 +108,186 @@
     {% endif %}
   </nav>
 </header>
+<div class="layout">
+{% if current_username.is_some() %}
+<aside class="side" id="side" data-edit="{{ can_edit_printers }}" data-manage="{{ can_manage }}">
+  <details open><summary>Sites and printers</summary>
+    <div class="tools">
+      <input type="search" id="tree-find" placeholder="Find a site or printer" aria-label="Find a site or printer">
+      {% if can_edit_printers %}<button type="button" class="btn" id="tree-new" aria-haspopup="menu">+ New</button>{% endif %}
+    </div>
+    <div id="tree"></div>
+  </details>
+</aside>
+<script>
+(function() {
+  // The list is kept for this tab, so that it's there at once on the next
+  // page, with the same folders open, and then refreshed.
+  const side = document.getElementById('side');
+  const tree = document.getElementById('tree');
+  const store = (s, k, v) => { try { if (v === undefined) return s.getItem(k); s.setItem(k, v); } catch (e) { return null; } };
+  const find = document.getElementById('tree-find');
+  const opened = () => new Set((store(localStorage, 'open-folders') || '').split(',').filter(Boolean));
+  if (matchMedia('(max-width: 900px)').matches) side.querySelector('details').open = false;
+
+  // Which folders are open, and what's hidden while searching.
+  function arrange() {
+    const open = opened(), text = find.value.trim().toLowerCase();
+    const folders = tree.querySelectorAll('.folder');
+    folders.forEach(f => {
+      const all = !text || f.querySelector('summary').textContent.toLowerCase().includes(text);
+      let matches = 0;
+      f.querySelectorAll('.item').forEach(p => {
+        const match = p.dataset.find.toLowerCase().includes(text);
+        p.hidden = !all && !match;
+        if (match) matches++;
+      });
+      f.hidden = !all && !matches;
+      f.open = text ? matches > 0 : open.has(f.dataset.id) || folders.length === 1 || !!f.querySelector('.current');
+    });
+  }
+  function show(html) {
+    tree.innerHTML = html;
+    const path = location.pathname.match(/^\/(printers|sites)\/\d+/);
+    const here = tree.querySelector('a[href="' + (path ? path[0] : location.pathname) + '"]');
+    if (here) {
+      here.classList.add('current');
+      here.setAttribute('aria-current', 'page');
+    }
+    arrange();
+  }
+  find.addEventListener('input', arrange);
+  tree.addEventListener('click', e => {
+    const summary = e.target.closest('summary');
+    if (!summary || find.value.trim()) return;
+    // Clicking the arrow opens or closes the folder; clicking the name also
+    // goes to the site's page, so only ever opens it.
+    const open = opened(), folder = summary.parentElement;
+    if (folder.open && !e.target.closest('a')) open.delete(folder.dataset.id); else open.add(folder.dataset.id);
+    store(localStorage, 'open-folders', [...open].join(','));
+  });
+  // The menu for right-clicking a site or printer, and for "+ New". It only
+  // offers what the user's role allows; the server checks that as well.
+  const canEdit = side.dataset.edit === 'true', canManage = side.dataset.manage === 'true';
+  let menu = null, cameFrom = null;
+  const go = url => () => { location.href = url; };
+  const post = (url, question) => () => {
+    if (question && !confirm(question)) return;
+    const form = document.createElement('form');
+    form.method = 'post';
+    form.action = url;
+    document.body.append(form);
+    form.submit();
+  };
+  function closeMenu(refocus) {
+    if (!menu) return;
+    menu.remove();
+    menu = null;
+    if (refocus && cameFrom) cameFrom.focus();
+  }
+  function openMenu(x, y, title, entries) {
+    closeMenu();
+    cameFrom = document.activeElement;
+    menu = document.createElement('div');
+    menu.className = 'menu';
+    menu.setAttribute('role', 'menu');
+    if (title) {
+      const t = document.createElement('div');
+      t.className = 'title';
+      t.textContent = title;
+      menu.append(t);
+    }
+    entries.filter(Boolean).forEach(([label, action]) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.setAttribute('role', 'menuitem');
+      b.textContent = label;
+      b.addEventListener('click', () => { closeMenu(); action(); });
+      menu.append(b);
+    });
+    document.body.append(menu);
+    menu.style.left = Math.max(0, Math.min(x, innerWidth - menu.offsetWidth - 4)) + 'px';
+    menu.style.top = Math.max(0, Math.min(y, innerHeight - menu.offsetHeight - 4)) + 'px';
+    menu.querySelector('button').focus({ preventScroll: true });
+  }
+  const adding = [
+    canEdit && ['Add printer', go('/printers/add')],
+    canManage && ['Add site', go('/sites/add')],
+  ];
+  tree.parentElement.addEventListener('contextmenu', e => {
+    if (e.target.closest('input')) return;
+    const printer = e.target.closest('.folder .item'), folder = e.target.closest('.folder > summary');
+    // From the keyboard there's no position, so use the element's.
+    const box = e.target.getBoundingClientRect();
+    const x = e.clientX || box.left, y = e.clientY || box.bottom;
+    if (printer) {
+      const url = printer.getAttribute('href'), name = printer.textContent.trim();
+      openMenu(x, y, name, [
+        ['Open', go(url)],
+        ['Open in new tab', () => open(url, '_blank', 'noopener')],
+        canEdit && ['Scan now', post(url + '/scan')],
+        canEdit && ['Edit printer', go(url + '/edit')],
+        ['Download CSV report', go(url + '/report.csv')],
+        canManage && ['Delete printer', post(url + '/delete', 'Delete ' + name + '?')],
+      ]);
+    } else if (folder && folder.querySelector('a')) {
+      const url = folder.querySelector('a').getAttribute('href'), name = folder.textContent.trim();
+      openMenu(x, y, name, [
+        ['Open', go(url)],
+        canEdit && ['Add printer here', go('/printers/add?site=' + folder.parentElement.dataset.id)],
+        canManage && ['Scan subnets now', post(url + '/scan')],
+        canManage && ['Edit site', go(url + '/edit')],
+        canManage && ['Delete site', post(url + '/delete', 'Delete the site ' + name + '? Its printers stay, with no site.')],
+        canManage && ['Add another site', go('/sites/add')],
+      ]);
+    } else if (canEdit) {
+      openMenu(x, y, '', adding);
+    } else {
+      return;
+    }
+    e.preventDefault();
+  });
+  const newButton = document.getElementById('tree-new');
+  if (newButton) newButton.addEventListener('click', e => {
+    const box = newButton.getBoundingClientRect();
+    openMenu(box.left, box.bottom + 4, '', adding);
+    e.stopPropagation();
+  });
+  addEventListener('click', e => { if (menu && !menu.contains(e.target)) closeMenu(); });
+  addEventListener('wheel', () => closeMenu(), { passive: true });
+  addEventListener('touchmove', () => closeMenu(), { passive: true });
+  addEventListener('blur', () => closeMenu());
+  addEventListener('keydown', e => {
+    if (!menu) return;
+    const items = [...menu.querySelectorAll('button')], at = items.indexOf(document.activeElement);
+    if (e.key === 'Escape' || e.key === 'Tab') closeMenu(true);
+    else if (e.key === 'ArrowDown') items[(at + 1) % items.length].focus();
+    else if (e.key === 'ArrowUp') items[(at - 1 + items.length) % items.length].focus();
+    else return;
+    e.preventDefault();
+  });
+
+  const saved = store(sessionStorage, 'tree');
+  if (saved) {
+    show(saved);
+    side.scrollTop = Number(store(sessionStorage, 'tree-scroll')) || 0;
+  }
+  addEventListener('pagehide', () => { store(sessionStorage, 'tree-scroll', side.scrollTop); });
+  fetch('/tree').then(r => r.ok ? r.text() : null).then(html => {
+    if (html === null || html === saved) return;
+    store(sessionStorage, 'tree', html);
+    const top = side.scrollTop;
+    show(html);
+    side.scrollTop = top;
+  }).catch(() => { /* keep what's there */ });
+})();
+</script>
+{% else %}
+<script>try { sessionStorage.clear(); } catch (e) { /* nothing stored */ }</script>
+{% endif %}
 <main>
 {% block content %}{% endblock %}
 </main>
+</div>
 </body>
 </html>
