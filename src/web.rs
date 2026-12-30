@@ -31,6 +31,7 @@ use serde::Deserialize;
 
 use crate::crypto;
 use crate::db::{Db, DbError, DELETED_PRINTER_RETENTION_DAYS};
+use crate::discover::SiteScans;
 use crate::details::{self, PrinterDetails};
 use crate::models::{LogLevel, LogSource, NewLogEntry, PrinterInput, Role, SnmpCredentialProfile, SnmpVersionChoice, User};
 use crate::poll::{self, PollingConfig};
@@ -45,6 +46,7 @@ pub struct AppState {
     pub cookie_key: Key,
     /// Printers with a "Scan now" in progress, so repeated clicks don't pile up.
     pub scanning: Arc<Mutex<HashSet<i64>>>,
+    pub site_scans: SiteScans,
 }
 
 impl axum::extract::FromRef<AppState> for Key {
@@ -72,9 +74,11 @@ pub fn build_router(state: AppState) -> Router {
         .route("/settings", get(settings_get))
         .route("/settings/schedule", post(schedule_post))
         .route("/settings/snmp", post(default_community_post))
+        .route("/settings/subnet-scans", post(subnet_scans_post))
         .route("/logs", get(logs_get))
         .route("/logs/retention", post(logs_retention_post))
         .route("/logs/stream", get(logs_stream))
+        .merge(crate::web_sites::routes())
         .with_state(state)
 }
 
@@ -114,7 +118,7 @@ async fn chart_js() -> impl IntoResponse {
     )
 }
 
-fn fmt_ts(t: &DateTime<Utc>) -> String {
+pub(crate) fn fmt_ts(t: &DateTime<Utc>) -> String {
     t.format("%Y-%m-%d %H:%M").to_string()
 }
 
@@ -742,7 +746,7 @@ struct AddPrinterTemplate {
     notes: String,
 }
 
-async fn require_manager(state: &AppState, jar: &SignedCookieJar) -> Result<User, Response> {
+pub(crate) async fn require_manager(state: &AppState, jar: &SignedCookieJar) -> Result<User, Response> {
     match current_user(state, jar).await {
         None => Err(Redirect::to("/login").into_response()),
         Some(u) if !u.role.is_manager() => {
@@ -1160,7 +1164,7 @@ async fn scan_printer_post(State(state): State<AppState>, jar: SignedCookieJar, 
 
 /// Records a manager's action on the Logs page. Best-effort: failing to log
 /// it shouldn't block the action itself.
-async fn log_admin_action(db: &Db, printer_id: Option<i64>, message: String) {
+pub(crate) async fn log_admin_action(db: &Db, printer_id: Option<i64>, message: String) {
     if let Err(e) = db.insert_log(&NewLogEntry { printer_id, level: LogLevel::Info, source: LogSource::Admin, message }).await {
         tracing::warn!("failed to log an admin action: {e}");
     }
@@ -1479,9 +1483,23 @@ struct SettingsTemplate {
     last_scan: Option<String>,
     next_scan: Option<String>,
     community_set: bool,
+    site_scans_on: bool,
+    site_interval_value: String,
+    max_site_interval: i64,
     saved: bool,
     schedule_error: Option<String>,
     community_error: Option<&'static str>,
+    site_scan_error: Option<String>,
+}
+
+/// 30 days.
+const MAX_SITE_SCAN_INTERVAL_HOURS: i64 = 30 * 24;
+
+#[derive(Deserialize, Default)]
+struct SubnetScansFormBody {
+    enabled: Option<String>,
+    #[serde(default)]
+    interval_hours: String,
 }
 
 /// Why a submitted settings form wasn't saved.
@@ -1489,6 +1507,7 @@ enum Rejected {
     /// The entry, to show again, and what's wrong with it.
     Schedule(String, String),
     Community(&'static str),
+    SubnetScans(String, String),
 }
 
 #[derive(Deserialize, Default)]
@@ -1525,11 +1544,19 @@ async fn settings_page(db: &Db, user: User, saved: bool, rejected: Option<Reject
         Ok(set) => set,
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, format!("database error: {e}")).into_response(),
     };
-    let (interval_value, schedule_error, community_error) = match rejected {
-        Some(Rejected::Schedule(value, error)) => (value, Some(error), None),
-        Some(Rejected::Community(error)) => (interval.to_string(), None, Some(error)),
-        None => (interval.to_string(), None, None),
+    let (site_scans_on, site_interval) = match (db.site_scans_enabled().await, db.site_scan_interval_hours().await) {
+        (Ok(on), Ok(hours)) => (on, hours),
+        (Err(e), _) | (_, Err(e)) => return (StatusCode::INTERNAL_SERVER_ERROR, format!("database error: {e}")).into_response(),
     };
+    let mut interval_value = interval.to_string();
+    let mut site_interval_value = site_interval.to_string();
+    let (mut schedule_error, mut community_error, mut site_scan_error) = (None, None, None);
+    match rejected {
+        Some(Rejected::Schedule(value, error)) => (interval_value, schedule_error) = (value, Some(error)),
+        Some(Rejected::Community(error)) => community_error = Some(error),
+        Some(Rejected::SubnetScans(value, error)) => (site_interval_value, site_scan_error) = (value, Some(error)),
+        None => {}
+    }
     SettingsTemplate {
         current_username: Some(user.username),
         can_manage: true,
@@ -1540,9 +1567,13 @@ async fn settings_page(db: &Db, user: User, saved: bool, rejected: Option<Reject
         last_scan: last.map(|l| format!("{} UTC", fmt_ts(&l))),
         next_scan,
         community_set,
+        site_scans_on,
+        site_interval_value,
+        max_site_interval: MAX_SITE_SCAN_INTERVAL_HOURS,
         saved,
         schedule_error,
         community_error,
+        site_scan_error,
     }
     .into_response()
 }
@@ -1571,6 +1602,28 @@ async fn schedule_post(State(state): State<AppState>, jar: SignedCookieJar, Form
     }
     let change = if minutes == 0 { "turned off".to_string() } else { format!("set to every {minutes} minute(s)") };
     log_admin_action(&state.db, None, format!("Automatic scanning {change} by {}", user.username)).await;
+    Redirect::to("/settings?saved=1").into_response()
+}
+
+/// The switch for all subnet scans, and how often sites are scanned.
+async fn subnet_scans_post(State(state): State<AppState>, jar: SignedCookieJar, Form(body): Form<SubnetScansFormBody>) -> Response {
+    let user = match require_manager(&state, &jar).await {
+        Ok(u) => u,
+        Err(r) => return r,
+    };
+    let hours = match body.interval_hours.trim().parse::<i64>() {
+        Ok(h) if (1..=MAX_SITE_SCAN_INTERVAL_HOURS).contains(&h) => h,
+        _ => {
+            let error = format!("Enter a whole number of hours from 1 to {MAX_SITE_SCAN_INTERVAL_HOURS}.");
+            return settings_page(&state.db, user, false, Some(Rejected::SubnetScans(body.interval_hours, error))).await;
+        }
+    };
+    let enabled = body.enabled.is_some();
+    if let Err(e) = state.db.set_site_scan_settings(enabled, hours).await {
+        return (StatusCode::INTERNAL_SERVER_ERROR, format!("database error: {e}")).into_response();
+    }
+    let change = if enabled { format!("set to on, every {hours} hour(s),") } else { "turned off".to_string() };
+    log_admin_action(&state.db, None, format!("Subnet scans for all sites {change} by {}", user.username)).await;
     Redirect::to("/settings?saved=1").into_response()
 }
 

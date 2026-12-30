@@ -41,6 +41,7 @@ pub fn hr_device_status_name(code: i64) -> &'static str {
 }
 
 // Printer MIB (RFC 3805) columns behind the report page's printer details.
+pub const PRT_GENERAL_TABLE: &str = "1.3.6.1.2.1.43.5.1.1";
 pub const PRT_SERIAL_NUMBER: &str = "1.3.6.1.2.1.43.5.1.1.17";
 pub const PRT_INPUT_UNIT: &str = "1.3.6.1.2.1.43.8.2.1.8";
 pub const PRT_INPUT_CAPACITY: &str = "1.3.6.1.2.1.43.8.2.1.9";

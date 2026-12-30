@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::db::Db;
+use crate::discover::{self, SiteScans};
 use crate::poll::{self, PollingConfig};
 use crate::web;
 
@@ -51,10 +52,12 @@ const SCHEDULE_CHECK_INTERVAL: Duration = Duration::from_secs(5);
 pub async fn run(db: Arc<Db>, bind_addr: &str, shutdown: impl Future<Output = ()> + Send + 'static) -> anyhow::Result<()> {
     spawn_retention_task(db.clone());
     spawn_scheduler_task(db.clone());
+    let site_scans = SiteScans::default();
+    spawn_site_scan_task(db.clone(), site_scans.clone());
 
     let session_secret = session_secret_or_warn();
     let cookie_key = axum_extra::extract::cookie::Key::derive_from(session_secret.as_bytes());
-    let state = web::AppState { db, cookie_key, scanning: Default::default() };
+    let state = web::AppState { db, cookie_key, scanning: Default::default(), site_scans };
     let app = web::build_router(state);
 
     let listener = tokio::net::TcpListener::bind(bind_addr).await?;
@@ -100,6 +103,26 @@ fn spawn_scheduler_task(db: Arc<Db>) {
                     Err(e) => tracing::error!("scheduled scan failed: {e}"),
                 },
                 Err(e) => tracing::warn!("could not check the scan schedule: {e}"),
+            }
+            tokio::time::sleep(SCHEDULE_CHECK_INTERVAL).await;
+        }
+    });
+}
+
+/// Searches sites' subnets for printers when they're due. Separate from
+/// `spawn_scheduler_task`, as a big site takes minutes and mustn't hold up
+/// the monitoring of known printers.
+fn spawn_site_scan_task(db: Arc<Db>, scans: SiteScans) {
+    tokio::spawn(async move {
+        loop {
+            match db.claim_due_site_scan().await {
+                Ok(None) => {}
+                Ok(Some(site)) => {
+                    if let Err(e) = discover::scan_site(&db, &scans, &site).await {
+                        tracing::error!("scan of site '{}' failed: {e}", site.name);
+                    }
+                }
+                Err(e) => tracing::warn!("could not check for due site scans: {e}"),
             }
             tokio::time::sleep(SCHEDULE_CHECK_INTERVAL).await;
         }

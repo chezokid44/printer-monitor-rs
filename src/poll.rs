@@ -209,12 +209,18 @@ struct SnmpPollOutcome {
     supplies: Vec<NewSupplyLevel>,
 }
 
-/// Mirrors `poll_snmp`. Only the initial `sysDescr`/`sysName` GET catches
-/// its own error and continues (recorded as `_system_group_error`) -- a
-/// failure in either `walk()` call propagates out, same as the Python
-/// version letting it escape the `with SNMPClient(...)` block.
-async fn poll_snmp(printer: &Printer, profile: &SnmpCredentialProfile, cfg: &PollingConfig) -> Result<SnmpPollOutcome, SnmpError> {
-    let creds = SnmpCredentials {
+/// The SNMP profiles to try, in order. The default community is used when
+/// there are no others, and as a last resort after SNMPv3 ones. Otherwise a
+/// printer's own profiles replace it.
+pub fn profiles_to_try(mut own: Vec<SnmpCredentialProfile>, default: Option<&SnmpCredentialProfile>) -> Vec<SnmpCredentialProfile> {
+    if own.is_empty() || own.iter().any(|p| p.version == SnmpVersionChoice::V3) {
+        own.extend(default.cloned());
+    }
+    own
+}
+
+pub fn snmp_credentials(profile: &SnmpCredentialProfile) -> SnmpCredentials {
+    SnmpCredentials {
         version: match profile.version {
             SnmpVersionChoice::V1 => SnmpVersion::V1,
             SnmpVersionChoice::V2c => SnmpVersion::V2c,
@@ -228,8 +234,15 @@ async fn poll_snmp(printer: &Printer, profile: &SnmpCredentialProfile, cfg: &Pol
         priv_password: profile.priv_password.clone(),
         context_name: profile.context_name.clone(),
         context_engine_id: profile.context_engine_id.clone(),
-    };
+    }
+}
 
+/// Mirrors `poll_snmp`. Only the initial `sysDescr`/`sysName` GET catches
+/// its own error and continues (recorded as `_system_group_error`) -- a
+/// failure in either `walk()` call propagates out, same as the Python
+/// version letting it escape the `with SNMPClient(...)` block.
+async fn poll_snmp(printer: &Printer, profile: &SnmpCredentialProfile, cfg: &PollingConfig) -> Result<SnmpPollOutcome, SnmpError> {
+    let creds = snmp_credentials(profile);
     let mut client = SnmpClient::connect(&printer.ip_address, printer.snmp_port as u16, creds, cfg.snmp_timeout, cfg.snmp_retries).await?;
 
     let mut raw = serde_json::Map::new();
@@ -552,9 +565,7 @@ pub async fn run_poll(db: &Db, only_ids: Option<&[i64]>, include_disabled: bool,
         let profiles = if printer.snmp_disabled {
             Vec::new()
         } else {
-            // A printer's own profiles replace the default, rather than
-            // being tried alongside it.
-            printer_profiles.remove(&printer.id).unwrap_or_else(|| default_profile.iter().cloned().collect())
+            profiles_to_try(printer_profiles.remove(&printer.id).unwrap_or_default(), default_profile.as_ref())
         };
         let cfg = cfg.clone();
         tasks.push(tokio::spawn(async move {
@@ -648,5 +659,27 @@ mod tests {
         let supplies = assemble_snmp_supplies(&rows);
         let got: Vec<_> = supplies.iter().map(|s| (s.index, s.name.as_str(), s.level_percent())).collect();
         assert_eq!(got, vec![(1, "Black Toner", Some(25.0)), (2, "Cyan Toner", Some(8.0))]);
+    }
+
+    #[test]
+    fn the_default_community_backs_up_snmpv3_only() {
+        let profile = |name: &str, version| {
+            let mut p = SnmpCredentialProfile::default_community("c".to_string());
+            p.name = name.to_string();
+            p.version = version;
+            p
+        };
+        let default = profile("default", SnmpVersionChoice::V2c);
+        let v3 = profile("v3", SnmpVersionChoice::V3);
+        let v2 = profile("v2", SnmpVersionChoice::V2c);
+        let names = |own: Vec<SnmpCredentialProfile>, default: Option<&SnmpCredentialProfile>| -> Vec<String> {
+            profiles_to_try(own, default).into_iter().map(|p| p.name).collect()
+        };
+        assert_eq!(names(vec![], Some(&default)), ["default"]);
+        assert_eq!(names(vec![v3.clone()], Some(&default)), ["v3", "default"]);
+        assert_eq!(names(vec![v3.clone(), v2.clone()], Some(&default)), ["v3", "v2", "default"]);
+        assert_eq!(names(vec![v2], Some(&default)), ["v2"]);
+        assert_eq!(names(vec![v3], None), ["v3"]);
+        assert!(names(vec![], None).is_empty());
     }
 }

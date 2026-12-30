@@ -23,11 +23,13 @@
 mod crypto;
 mod db;
 mod details;
+mod discover;
 mod models;
 mod poll;
 mod protocols;
 mod server;
 mod web;
+mod web_sites;
 
 #[cfg(windows)]
 mod winservice;

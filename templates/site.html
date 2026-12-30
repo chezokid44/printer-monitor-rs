@@ -1,0 +1,75 @@
+{% extends "base.html" %}
+{% block head_title %}{{ name }} - Printer Monitor{% endblock %}
+{% block content %}
+
+<p><a href="/sites">&larr; Back to sites</a></p>
+<h1>{{ name }}</h1>
+<p class="muted">{{ subnets }}</p>
+{% if let Some(n) = added %}<p><strong>{{ n }} printer(s) added.</strong></p>{% endif %}
+
+{% if let Some(p) = scanning %}
+<p><span class="badge online">scanning</span> <span id="scan-progress">{{ p }}</span></p>
+{% else if !scans_on %}
+<p><span class="badge offline">All subnet scans are off</span> <span class="muted">Turn them back on in <a href="/settings">Settings</a>.</span></p>
+{% else if !scan_enabled %}
+<p><span class="badge unknown">Scans are off for this site</span></p>
+{% else %}
+<p class="muted">Scanned every {{ interval_hours }} hour(s).</p>
+{% endif %}
+<p class="muted">
+  {% if let Some(t) = last_scan %}Last scan started {{ t }}.{% else %}Not scanned yet.{% endif %}
+  {% if scanning.is_none() && !last_result.is_empty() %}{{ last_result }}.{% endif %}
+</p>
+{% if !has_snmp %}
+<p class="muted">Only printers that answer over IPP will be found: there's no default SNMP community in <a href="/settings">Settings</a>, and this site has no SNMP profile.</p>
+{% endif %}
+
+<div style="margin:1rem 0;">
+  {% if scan_enabled && scans_on && scanning.is_none() %}
+  <form method="post" action="/sites/{{ id }}/scan" style="display:inline;"><button type="submit" class="btn">Scan now</button></form>
+  {% endif %}
+  <form method="post" action="/sites/{{ id }}/scanning" style="display:inline;">
+    <input type="hidden" name="enabled" value="{% if scan_enabled %}0{% else %}1{% endif %}">
+    <button type="submit" class="btn secondary">Turn scans {% if scan_enabled %}off{% else %}on{% endif %}</button>
+  </form>
+  <a class="btn secondary" href="/sites/{{ id }}/edit">Edit site</a>
+  <form method="post" action="/sites/{{ id }}/delete" style="display:inline;" onsubmit="return confirm('Delete this site? Printers already added from it stay.');">
+    <button type="submit" class="btn secondary">Delete site</button>
+  </form>
+</div>
+
+<div class="section-title">Printers found</div>
+<form method="post" action="/sites/{{ id }}/add-printers">
+  <table>
+    <tr><th>Add</th><th>IP address</th><th>Model</th><th>Serial number</th><th>Found over</th><th>Last seen</th></tr>
+    {% for f in found %}
+    <tr>
+      <td>{% if let Some(pid) = f.printer_id %}<a href="/printers/{{ pid }}">Monitored</a>{% else %}<input type="checkbox" name="found_{{ f.id }}" value="1" aria-label="Add {{ f.ip_address }}">{% endif %}</td>
+      <td>{{ f.ip_address }}</td>
+      <td>{% if f.model.is_empty() %}<span class="muted">Not reported</span>{% else %}{{ f.model }}{% endif %}</td>
+      <td>{% if f.serial.is_empty() %}<span class="muted">Not reported</span>{% else %}{{ f.serial }}{% endif %}</td>
+      <td>{{ f.protocol }}</td>
+      <td>{{ f.last_seen }}</td>
+    </tr>
+    {% endfor %}
+    {% if found.is_empty() %}
+    <tr><td colspan="6" class="muted">None yet.</td></tr>
+    {% endif %}
+  </table>
+  {% if new_count > 0 %}
+  <p>
+    <button type="submit" class="btn">Add ticked printers</button>
+    <button type="submit" class="btn secondary" name="all" value="1">Add all {{ new_count }}</button>
+  </p>
+  {% endif %}
+</form>
+
+{% if scanning.is_some() %}
+<script>
+  // Follow the scan, but don't reload once someone has started ticking.
+  setInterval(function() {
+    if (!document.querySelector('input[type=checkbox]:checked')) location.replace('/sites/{{ id }}');
+  }, 3000);
+</script>
+{% endif %}
+{% endblock %}
