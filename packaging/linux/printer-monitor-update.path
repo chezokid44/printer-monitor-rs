@@ -1,0 +1,12 @@
+# Starts printer-monitor-update.service when a manager clicks "Install" on the
+# Settings page. The dashboard runs as an unprivileged user that can only write
+# this file; its contents are never read. Turn updates from the dashboard off
+# with: sudo systemctl disable --now printer-monitor-update.path
+[Unit]
+Description=Printer Monitor -- watch for update requests from the dashboard
+
+[Path]
+PathChanged=/var/lib/printer-monitor/update-request
+
+[Install]
+WantedBy=multi-user.target

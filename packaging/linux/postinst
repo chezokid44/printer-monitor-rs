@@ -44,6 +44,13 @@ EOF
         systemctl daemon-reload || true
         systemctl enable printer-monitor.service >/dev/null 2>&1 || true
         systemctl restart printer-monitor.service || true
+        # On upgrades, leave it off if it was turned off.
+        if [ -z "$2" ] || dpkg --compare-versions "$2" lt 0.3.9; then
+            systemctl enable printer-monitor-update.path >/dev/null 2>&1 || true
+        fi
+        if systemctl is-enabled --quiet printer-monitor-update.path 2>/dev/null; then
+            systemctl restart printer-monitor-update.path || true
+        fi
 
         if [ "$NEW_INSTALL" = "1" ]; then
             ADMIN_PASS="$(head -c16 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c20)"

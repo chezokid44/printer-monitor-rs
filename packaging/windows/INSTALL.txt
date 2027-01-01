@@ -19,6 +19,7 @@ scans printers every 5 minutes. Change that on the dashboard's Settings page.
 To reach the dashboard from other computers, allow inbound TCP port 8000 in
 Windows Firewall. It is plain HTTP, so keep it on a trusted network.
 
-Upgrade:   run the installer from the new zip; data and keys are kept.
+Upgrade:   on the dashboard, Settings > Updates. Or run the installer from the
+           new zip. Data and keys are kept either way.
 Uninstall: powershell -ExecutionPolicy Bypass -File .\uninstall-windows.ps1
            Add -RemoveFiles to also delete the database and keys.

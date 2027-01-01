@@ -8,4 +8,11 @@ case "$1" in
         ;;
 esac
 
+# Not disabled: a reinstall keeps the choice of having it on or off.
+case "$1" in
+    remove|deconfigure)
+        systemctl stop printer-monitor-update.path >/dev/null 2>&1 || true
+        ;;
+esac
+
 exit 0

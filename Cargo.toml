@@ -1,6 +1,6 @@
 [package]
 name = "printer_monitor"
-version = "0.3.8"
+version = "0.3.9"
 edition = "2021"
 
 [[bin]]
@@ -34,8 +34,13 @@ sqlx = { version = "0.8", default-features = false, features = [
     "runtime-tokio", "tls-rustls", "any", "sqlite", "mysql", "chrono",
 ] }
 
-# --- HTTP client, for IPP transport + the web-panel connectivity check ---
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+# --- HTTP client, for IPP transport, the web-panel connectivity check and
+# updates. Native roots: also trust the certificates this computer trusts, for
+# networks that inspect HTTPS. ---
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "rustls-tls-native-roots"] }
+
+# --- unpacks downloaded releases (src/update.rs) ---
+zip = { version = "2", default-features = false, features = ["deflate"] }
 
 # --- SNMPv3 crypto primitives (NOT snmp/ipp wrapper crates -- see README).
 # CBC/CFB modes are hand-rolled directly on the block-cipher traits below

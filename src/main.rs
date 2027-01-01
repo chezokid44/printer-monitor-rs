@@ -5,6 +5,7 @@
 //!   printer_monitor serve [--bind 0.0.0.0:8000]
 //!   printer_monitor poll [--printer ID ...] [--concurrency N] [--include-disabled]
 //!   printer_monitor create-user --username NAME --role manager|operator|viewer [--password PASS]
+//!   printer_monitor update [--check]
 //!   printer_monitor service install|uninstall   (Windows only)
 //!
 //! `create-user` is this version's bootstrap path for the very first
@@ -29,9 +30,11 @@ mod models;
 mod poll;
 mod protocols;
 mod server;
+mod update;
 mod web;
 mod web_accounts;
 mod web_sites;
+mod web_updates;
 
 #[cfg(windows)]
 mod winservice;
@@ -78,7 +81,7 @@ fn hex_encode(b: &[u8]) -> String {
 }
 
 #[derive(Parser)]
-#[command(name = "printer_monitor", about = "Printer SNMP/IPP monitor: hand-rolled protocol clients, Axum dashboard.")]
+#[command(name = "printer_monitor", version, about = "Printer SNMP/IPP monitor: hand-rolled protocol clients, Axum dashboard.")]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -119,6 +122,14 @@ enum Command {
         #[arg(long)]
         password: Option<String>,
     },
+    /// Download and install the latest release, then restart the service. For
+    /// the .deb package (as root) and the Windows service (as Administrator).
+    /// The Settings page runs this too.
+    Update {
+        /// Only say whether there's a newer version.
+        #[arg(long)]
+        check: bool,
+    },
     /// Manage the Windows Service Control Manager registration. Windows
     /// only -- on Linux, install the provided .deb package instead, which
     /// wires up a systemd service directly.
@@ -148,6 +159,17 @@ fn main() -> anyhow::Result<()> {
     #[cfg(windows)]
     if std::env::args().skip(1).take(2).eq(["service", "run"]) {
         if let Some(dir) = std::env::current_exe()?.parent() {
+            std::env::set_current_dir(dir)?;
+        }
+    }
+
+    // `update` may be run by hand from anywhere, but needs the service's `.env`.
+    if std::env::args().nth(1).as_deref() == Some("update") {
+        #[cfg(windows)]
+        let dir = std::env::current_exe()?.parent().map(|p| p.to_path_buf());
+        #[cfg(not(windows))]
+        let dir = Some(std::path::PathBuf::from("/etc/printer-monitor"));
+        if let Some(dir) = dir.filter(|d| d.join(".env").exists()) {
             std::env::set_current_dir(dir)?;
         }
     }
@@ -189,6 +211,8 @@ fn main() -> anyhow::Result<()> {
                  (packaging/linux/) instead -- it registers a systemd service."
             );
         }
+        // Needs no database, so that it also works when that's the problem.
+        Command::Update { check } => tokio::runtime::Runtime::new()?.block_on(update::run(check)),
         other => {
             let rt = tokio::runtime::Runtime::new()?;
             rt.block_on(run_async(other))
@@ -250,7 +274,7 @@ async fn run_async(command: Command) -> anyhow::Result<()> {
         // Install/Uninstall/Run are intercepted in main() before run_async
         // is ever called, on every platform (a non-Windows build bails out
         // on `Service` in main() directly). Reaching here would be a bug.
-        Command::Service { .. } => unreachable!("Service is handled in main() before run_async"),
+        Command::Service { .. } | Command::Update { .. } => unreachable!("handled in main() before run_async"),
     }
 
     Ok(())

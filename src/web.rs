@@ -36,6 +36,8 @@ use crate::models::{
     LogLevel, LogSource, NewLogEntry, PollResult, Printer, PrinterInput, SnmpCredentialProfile, User,
 };
 use crate::poll::{self, PollingConfig};
+use crate::update;
+use crate::web_updates::{updates_view, UpdatesView};
 
 const LOW_SUPPLY_THRESHOLD: f64 = 15.0;
 const UPTIME_TREND_DAYS: i64 = 14;
@@ -80,6 +82,7 @@ pub fn build_router(state: AppState) -> Router {
         .merge(crate::web_sites::routes())
         .merge(crate::folders::routes())
         .merge(crate::web_accounts::routes())
+        .merge(crate::web_updates::routes())
         .with_state(state)
 }
 
@@ -230,6 +233,8 @@ struct DashboardTemplate {
     current_username: Option<String>,
     can_manage: bool,
     can_edit_printers: bool,
+    /// A new version, for managers only.
+    update_available: Option<String>,
     total: usize,
     online: usize,
     offline: usize,
@@ -341,6 +346,7 @@ async fn dashboard(State(state): State<AppState>, jar: SignedCookieJar) -> Respo
         current_username: Some(user.username.clone()),
         can_manage: user.role.is_manager(),
         can_edit_printers: user.role.can_edit_printers(),
+        update_available: if user.role.is_manager() { update::available(db).await.unwrap_or_default() } else { None },
         total,
         online,
         offline,
@@ -1377,6 +1383,8 @@ struct SettingsTemplate {
     schedule_error: Option<String>,
     community_error: Option<&'static str>,
     site_scan_error: Option<String>,
+    updates: UpdatesView,
+    update_error: Option<String>,
 }
 
 /// 30 days.
@@ -1390,11 +1398,12 @@ struct SubnetScansFormBody {
 }
 
 /// Why a submitted settings form wasn't saved.
-enum Rejected {
+pub(crate) enum Rejected {
     /// The entry, to show again, and what's wrong with it.
     Schedule(String, String),
     Community(&'static str),
     SubnetScans(String, String),
+    Update(String),
 }
 
 #[derive(Deserialize, Default)]
@@ -1418,7 +1427,7 @@ struct ScheduleFormBody {
     interval_minutes: String,
 }
 
-async fn settings_page(db: &Db, user: User, saved: bool, rejected: Option<Rejected>) -> Response {
+pub(crate) async fn settings_page(db: &Db, user: User, saved: bool, rejected: Option<Rejected>) -> Response {
     let (interval, last) = match (db.poll_interval_minutes().await, db.last_scheduled_poll().await) {
         (Ok(i), Ok(l)) => (i, l),
         (Err(e), _) | (_, Err(e)) => return (StatusCode::INTERNAL_SERVER_ERROR, format!("database error: {e}")).into_response(),
@@ -1437,13 +1446,18 @@ async fn settings_page(db: &Db, user: User, saved: bool, rejected: Option<Reject
     };
     let mut interval_value = interval.to_string();
     let mut site_interval_value = site_interval.to_string();
-    let (mut schedule_error, mut community_error, mut site_scan_error) = (None, None, None);
+    let (mut schedule_error, mut community_error, mut site_scan_error, mut update_error) = (None, None, None, None);
     match rejected {
         Some(Rejected::Schedule(value, error)) => (interval_value, schedule_error) = (value, Some(error)),
         Some(Rejected::Community(error)) => community_error = Some(error),
         Some(Rejected::SubnetScans(value, error)) => (site_interval_value, site_scan_error) = (value, Some(error)),
+        Some(Rejected::Update(error)) => update_error = Some(error),
         None => {}
     }
+    let updates = match updates_view(db).await {
+        Ok(v) => v,
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, format!("database error: {e}")).into_response(),
+    };
     SettingsTemplate {
         current_username: Some(user.username),
         can_manage: true,
@@ -1461,6 +1475,8 @@ async fn settings_page(db: &Db, user: User, saved: bool, rejected: Option<Reject
         schedule_error,
         community_error,
         site_scan_error,
+        updates,
+        update_error,
     }
     .into_response()
 }

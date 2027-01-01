@@ -5,13 +5,14 @@
 //! the web server actually starts" instead of two copies that can drift
 //! apart.
 
-use std::future::Future;
+use std::future::{Future, IntoFuture};
 use std::sync::Arc;
 use std::time::Duration;
 
 use crate::db::Db;
 use crate::discover::{self, SiteScans};
 use crate::poll::{self, PollingConfig};
+use crate::update;
 use crate::web;
 
 /// Reads `SESSION_SECRET` from the environment, or falls back to a random
@@ -47,6 +48,9 @@ const RETENTION_CHECK_INTERVAL: Duration = Duration::from_secs(3600);
 /// quickly a change on the Settings page takes effect.
 const SCHEDULE_CHECK_INTERVAL: Duration = Duration::from_secs(5);
 
+/// How long requests in progress get to finish when stopping.
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
+
 /// Builds the router and serves it on `bind_addr` until `shutdown` resolves,
 /// then drains in-flight requests and returns.
 pub async fn run(db: Arc<Db>, bind_addr: &str, shutdown: impl Future<Output = ()> + Send + 'static) -> anyhow::Result<()> {
@@ -54,6 +58,7 @@ pub async fn run(db: Arc<Db>, bind_addr: &str, shutdown: impl Future<Output = ()
     spawn_scheduler_task(db.clone());
     let site_scans = SiteScans::default();
     spawn_site_scan_task(db.clone(), site_scans.clone());
+    spawn_update_check_task(db.clone());
 
     let session_secret = session_secret_or_warn();
     let cookie_key = axum_extra::extract::cookie::Key::derive_from(session_secret.as_bytes());
@@ -62,7 +67,19 @@ pub async fn run(db: Arc<Db>, bind_addr: &str, shutdown: impl Future<Output = ()
 
     let listener = tokio::net::TcpListener::bind(bind_addr).await?;
     tracing::info!("printer_monitor listening on {bind_addr}");
-    axum::serve(listener, app).with_graceful_shutdown(shutdown).await?;
+    let stopping = Arc::new(tokio::sync::Notify::new());
+    let stopping_too = stopping.clone();
+    let server = axum::serve(listener, app).with_graceful_shutdown(async move {
+        shutdown.await;
+        stopping_too.notify_one();
+    });
+    tokio::select! {
+        result = server.into_future() => result?,
+        // An open Logs page is a request that never ends.
+        _ = async { stopping.notified().await; tokio::time::sleep(SHUTDOWN_GRACE).await } => {
+            tracing::info!("stopping with requests still open");
+        }
+    }
     Ok(())
 }
 
@@ -125,6 +142,21 @@ fn spawn_site_scan_task(db: Arc<Db>, scans: SiteScans) {
                 Err(e) => tracing::warn!("could not check for due site scans: {e}"),
             }
             tokio::time::sleep(SCHEDULE_CHECK_INTERVAL).await;
+        }
+    });
+}
+
+/// Looks for a new release once a day (see `update::check_if_due`).
+fn spawn_update_check_task(db: Arc<Db>) {
+    tokio::spawn(async move {
+        loop {
+            if let Err(e) = update::log_outcome(&db).await {
+                tracing::warn!("could not log the last update: {e}");
+            }
+            if let Err(e) = update::check_if_due(&db).await {
+                tracing::warn!("could not check for updates: {e:#}");
+            }
+            tokio::time::sleep(Duration::from_secs(3600)).await;
         }
     });
 }

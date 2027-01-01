@@ -14,8 +14,10 @@ case "$1" in
         # Only on purge (apt purge / dpkg --purge) -- a plain remove keeps
         # the database, .env secrets, and setup-code.txt in case this was
         # just an upgrade or a mistake.
-        systemctl disable printer-monitor.service >/dev/null 2>&1 || true
         systemctl daemon-reload || true
+        # The unit files are gone by now, so "systemctl disable" can't do this.
+        rm -f /etc/systemd/system/multi-user.target.wants/printer-monitor.service \
+              /etc/systemd/system/multi-user.target.wants/printer-monitor-update.path
         rm -rf "$DATA_DIR"
         rm -f /etc/printer-monitor/.env /etc/printer-monitor/setup-code.txt
         if getent passwd "$SERVICE_USER" >/dev/null 2>&1; then
