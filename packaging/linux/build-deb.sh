@@ -39,7 +39,7 @@ cp migrations/sqlite/*.sql "$STAGE/opt/printer-monitor/migrations/sqlite/"
 cp migrations/mysql/*.sql "$STAGE/opt/printer-monitor/migrations/mysql/"
 cp -r templates/. "$STAGE/opt/printer-monitor/templates/"
 install -m 644 .env.example "$STAGE/etc/printer-monitor/.env.example"
-install -m 644 packaging/linux/printer-monitor.service "$STAGE/lib/systemd/system/printer-monitor.service"
+install -m 644 packaging/linux/*.service packaging/linux/*.path "$STAGE/lib/systemd/system/"
 
 cat > "$STAGE/DEBIAN/control" <<EOF
 Package: $PKG_NAME

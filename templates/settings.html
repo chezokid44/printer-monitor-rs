@@ -56,4 +56,53 @@
 </form>
 {% if let Some(e) = site_scan_error %}<p class="errorlist">{{ e }}</p>{% endif %}
 
+<h2 id="updates">Updates</h2>
+<p>This is version <strong>{{ updates.current }}</strong>.
+{% if let Some(v) = updates.available %}
+  Version <strong>{{ v }}</strong> is available. <a href="{{ updates.release_url }}" target="_blank" rel="noopener">What's new</a>
+{% else if updates.last_checked.is_some() %}
+  No newer version was found.
+{% endif %}
+  <span class="muted">Last checked: {% if let Some(t) = updates.last_checked %}{{ t }}{% else %}never{% endif %}.</span>
+</p>
+{% if let Some(e) = update_error %}<p class="errorlist">{{ e }}</p>{% endif %}
+{% if !updates.message.is_empty() %}
+<p id="update_message" role="status"{% if updates.failed %} class="errorlist" style="margin-bottom:0.8rem;"{% endif %}>{{ updates.message }}{% if updates.running %}&hellip;{% endif %}</p>
+{% endif %}
+{% if updates.running %}
+<p class="muted">The dashboard goes offline briefly during the update. This page reloads when it's finished.</p>
+<script>
+(function() {
+  async function poll() {
+    try {
+      const r = await fetch('/settings/updates/status', { cache: 'no-store', redirect: 'error' });
+      const s = await r.json();
+      if (!s.running) { location.reload(); return; }
+      document.getElementById('update_message').textContent = s.message + '\u2026';
+    } catch (e) { /* restarting */ }
+    setTimeout(poll, 2000);
+  }
+  setTimeout(poll, 2000);
+})();
+</script>
+{% else %}
+<div class="retention-form">
+  {% if let Some(v) = updates.available %}{% if updates.can_install %}
+  <form method="post" action="/settings/updates/install" onsubmit="if(!confirm('Install the update now? The dashboard goes offline for about a minute.'))return false;this.querySelector('button').disabled=true;">
+    <button type="submit" class="btn">Install version {{ v }}</button>
+  </form>
+  {% endif %}{% endif %}
+  <form method="post" action="/settings/updates/check"><button type="submit" class="btn secondary">Check now</button></form>
+</div>
+{% if !updates.can_install %}
+<p class="muted">This copy can't install updates itself, as it isn't running as the service set up by the Windows installer or the Linux
+.deb package. Download new versions from the release page instead.</p>
+{% endif %}
+{% endif %}
+<form method="post" action="/settings/updates" class="retention-form">
+  <input type="checkbox" id="id_update_checks" name="enabled" value="true" {% if updates.checks_on %}checked{% endif %}>
+  <label for="id_update_checks">Check GitHub for a new version once a day</label>
+  <button type="submit" class="btn">Save</button>
+</form>
+
 {% endblock %}

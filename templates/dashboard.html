@@ -1,6 +1,9 @@
 {% extends "base.html" %}
 {% block head_title %}Dashboard - Printer Monitor{% endblock %}
 {% block content %}
+{% if let Some(v) = update_available %}
+<p class="notice">Version {{ v }} is available. <a href="/settings#updates">See updates</a></p>
+{% endif %}
 
 <div class="cards">
   <div class="card"><div class="muted">Total printers</div><div class="num">{{ total }}</div></div>

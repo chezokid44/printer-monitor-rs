@@ -11,6 +11,8 @@ Copy the login and keys it prints (also saved in
 This installs printer-monitor.service, which runs the dashboard and scans
 printers every 5 minutes. Change that on the dashboard's Settings page.
 
+Updates: on the dashboard, Settings > Updates.
+
 Uninstall: sudo apt remove printer-monitor   (keeps the database and keys)
            sudo apt purge printer-monitor    (deletes everything)
 

@@ -17,7 +17,7 @@ The project was originally written without access to crates.io and had never bee
 since been built and exercised for real:
 
 - Builds on Linux, and cross-compiles for Windows (`x86_64-pc-windows-gnu`). The Windows service has been
-  installed, started, used and stopped under Wine.
+  installed, started, used, updated and stopped under Wine.
 - `cargo test` covers BER, SNMP PDU framing, RFC 3414 key localization, privacy-cipher round trips,
   SNMPv3 reply verification (forged, unsigned, replayed and reflected replies are rejected),
   supply-table parsing, and creating/re-opening a fresh SQLite database.
@@ -52,13 +52,15 @@ not because the primitive itself was unavailable.
 
 ```
 src/
-  main.rs                 CLI entrypoint: serve / poll / create-user / service (Windows)
+  main.rs                 CLI entrypoint: serve / poll / create-user / update / service (Windows)
   server.rs                Shared Axum bootstrap, used by both `serve` and the Windows service
   winservice.rs             Windows Service Control Manager integration (Windows-only)
   models.rs                Plain structs mirroring the old Django models (no ORM)
   db.rs                    sqlx::Any connection + hand-rolled migration runner + every query
   crypto.rs                AES-256-GCM credential encryption, Argon2 password hashing, base64
   poll.rs                  The polling engine (async port of poll_printers.py)
+  update.rs                Finding, downloading and installing new releases (the `update` command)
+  web_updates.rs           The Updates part of the Settings page
   web.rs                   Axum router + handlers (login, dashboard, reports, add-* pages)
   protocols/
     ber.rs                 BER/ASN.1 primitives
@@ -82,6 +84,7 @@ packaging/
   linux/build-deb.sh              Assembles printer-monitor_<ver>_<arch>.deb from a release build
   linux/postinst, prerm, postrm    .deb maintainer scripts (user/secrets/service setup, teardown)
   linux/printer-monitor.service    systemd unit for the web dashboard
+  linux/printer-monitor-update.*   systemd units that run the update as root when the dashboard asks
 ```
 
 There's no ORM and no `sqlx::migrate!`/schema-tracking table: every `CREATE TABLE`/`CREATE INDEX`
@@ -155,8 +158,30 @@ user.
 sandbox this was built in, by substituting a dummy stand-in binary for the not-yet-compiled real
 one and actually running `dpkg -i` / `dpkg -r` / `dpkg -P` against it end-to-end (as root, in a
 container, so `systemctl` itself predictably no-ops with "not booted with systemd" -- those calls
-are all guarded with `|| true` and the install/remove/purge still completed correctly around them). The real
-binary has not yet been installed through the package.
+are all guarded with `|| true` and the install/remove/purge still completed correctly around them). Since
+0.3.9 the real package has also been installed, updated, removed and purged on Ubuntu 24.04 with systemd.
+
+### Updating from the dashboard
+
+**Settings > Updates** (managers only) shows when a newer release is out and installs it. The same from a
+terminal: `sudo /opt/printer-monitor/bin/printer_monitor update`, or `printer_monitor.exe update` as
+Administrator; add `--check` to only look. All of it is in `src/update.rs`:
+
+1. Ask GitHub for this repository's latest published release. Drafts, pre-releases and older versions don't count.
+2. Download the zip and check it against the release's `SHA256SUMS.txt`. That catches damaged downloads;
+   trust in the release itself rests on HTTPS and on who can publish on this repository.
+3. Install it: on Linux with `apt-get install` on the `.deb`; on Windows by swapping the `.exe`. Both restart
+   the service.
+4. If the login page doesn't answer within a minute, put the previous program back and restart.
+   Database changes the new version already made stay, so migrations must keep working with the version before.
+
+On Linux the dashboard runs without the rights to change its own program. It writes
+`/var/lib/printer-monitor/update-request`, `printer-monitor-update.path` sees that, and systemd runs
+`printer-monitor-update.service` as root. The file's contents are never read, so the dashboard can't choose
+what gets installed. To turn this off: `sudo systemctl disable --now printer-monitor-update.path`; upgrades leave it off.
+
+To test updates without GitHub, build with `PRINTER_MONITOR_UPDATE_API=http://127.0.0.1:<port>` set.
+It's fixed at build time on purpose: whoever controls that address controls the server.
 
 ### `.env` variables
 
@@ -170,6 +195,8 @@ binary has not yet been installed through the package.
   random one is generated for that run only, which means **everyone is logged out on every
   restart** -- set this for anything beyond a quick local check.
 - `BIND_ADDR` -- defaults to `0.0.0.0:8000`; overridable per-run with `serve --bind`.
+- `UPDATE_PROXY` -- a proxy such as `http://proxy.example:3128` for reaching GitHub, if the server needs one.
+  Connections to printers never use it.
 - `POLL_CONCURRENCY` -- defaults to 10; overridable per-run with `poll --concurrency`.
 
 ### Releasing a new version

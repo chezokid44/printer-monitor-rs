@@ -1,0 +1,13 @@
+# Runs as root to install the latest official release. Started by
+# printer-monitor-update.path, never enabled itself.
+[Unit]
+Description=Printer Monitor -- install the latest release
+After=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=-/etc/printer-monitor/.env
+RuntimeDirectory=printer-monitor-update
+RuntimeDirectoryPreserve=yes
+ExecStart=/opt/printer-monitor/bin/printer_monitor update
+TimeoutStartSec=15min

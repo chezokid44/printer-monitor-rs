@@ -87,6 +87,37 @@ pub fn uninstall() -> anyhow::Result<()> {
     Ok(())
 }
 
+fn open(access: ServiceAccess) -> anyhow::Result<windows_service::service::Service> {
+    ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
+        .and_then(|manager| manager.open_service(SERVICE_NAME, access))
+        .map_err(|e| anyhow::anyhow!("opening the service failed (is it installed, and are you running as Administrator?): {e}"))
+}
+
+/// Whether the service exists and this process may stop and start it.
+pub fn check_access() -> anyhow::Result<()> {
+    open(ServiceAccess::STOP | ServiceAccess::START).map(|_| ())
+}
+
+pub fn start() -> anyhow::Result<()> {
+    let service = open(ServiceAccess::START)?;
+    service.start::<&str>(&[]).map_err(|e| anyhow::anyhow!("starting the service failed: {e}"))
+}
+
+pub async fn stop_and_wait() -> anyhow::Result<()> {
+    let service = open(ServiceAccess::STOP | ServiceAccess::QUERY_STATUS)?;
+    for attempt in 0..120 {
+        if service.query_status()?.current_state == ServiceState::Stopped {
+            return Ok(());
+        }
+        if attempt == 0 {
+            // May already be stopping; the state is what counts.
+            let _ = service.stop();
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    anyhow::bail!("the service didn't stop")
+}
+
 define_windows_service!(ffi_service_main, service_main);
 
 /// What the SCM actually launches via `service run`. Blocks the calling
