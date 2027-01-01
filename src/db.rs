@@ -326,6 +326,24 @@ impl Db {
         Ok(UserUpdate::Saved)
     }
 
+    /// Returns `false`, having changed nothing, if it would leave no manager.
+    /// Printers the user added stay.
+    pub async fn delete_user(&self, id: i64) -> Result<bool, DbError> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("UPDATE printers SET added_by_id = NULL WHERE added_by_id = ?").bind(id).execute(&mut *tx).await?;
+        sqlx::query("DELETE FROM users WHERE id = ?").bind(id).execute(&mut *tx).await?;
+        let managers: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users WHERE role = ?")
+            .bind(Role::Manager.as_str())
+            .fetch_one(&mut *tx)
+            .await?;
+        if managers == 0 {
+            tx.rollback().await?;
+            return Ok(false);
+        }
+        tx.commit().await?;
+        Ok(true)
+    }
+
     /// `password_hash` must already be hashed (see `crypto::hash_password`)
     /// -- this layer never sees a plaintext password.
     pub async fn create_user(&self, username: &str, password_hash: &str, role: Role) -> Result<i64, DbError> {
@@ -454,6 +472,61 @@ impl Db {
         .execute(&self.pool)
         .await?;
         Ok(())
+    }
+
+    /// Returns `false`, having changed nothing, if a printer or site uses it.
+    pub async fn delete_snmp_profile(&self, id: i64) -> Result<bool, DbError> {
+        let mut tx = self.pool.begin().await?;
+        // No longer used, but old databases can still have it set.
+        sqlx::query("UPDATE printers SET snmp_profile_id = NULL WHERE snmp_profile_id = ?").bind(id).execute(&mut *tx).await?;
+        let deleted = sqlx::query(
+            "DELETE FROM snmp_credential_profiles WHERE id = ? \
+             AND NOT EXISTS (SELECT 1 FROM printer_snmp_profiles WHERE snmp_profile_id = ?) \
+             AND NOT EXISTS (SELECT 1 FROM sites WHERE snmp_profile_id = ?)",
+        )
+        .bind(id)
+        .bind(id)
+        .bind(id)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        if deleted == 0 {
+            tx.rollback().await?;
+            return Ok(false);
+        }
+        tx.commit().await?;
+        Ok(true)
+    }
+
+    /// How many printers and sites use each profile. Unused profiles are left
+    /// out. Deleted printers count, as they can still be restored.
+    pub async fn snmp_profile_usage(&self) -> Result<HashMap<i64, (i64, i64)>, DbError> {
+        let mut usage: HashMap<i64, (i64, i64)> = HashMap::new();
+        let printers = sqlx::query("SELECT snmp_profile_id AS id, COUNT(*) AS n FROM printer_snmp_profiles GROUP BY snmp_profile_id")
+            .fetch_all(&self.pool)
+            .await?;
+        for r in &printers {
+            usage.entry(r.try_get::<i64, _>("id")?).or_default().0 = r.try_get::<i64, _>("n")?;
+        }
+        let sites = sqlx::query(
+            "SELECT snmp_profile_id AS id, COUNT(*) AS n FROM sites WHERE snmp_profile_id IS NOT NULL GROUP BY snmp_profile_id",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        for r in &sites {
+            usage.entry(r.try_get::<i64, _>("id")?).or_default().1 = r.try_get::<i64, _>("n")?;
+        }
+        Ok(usage)
+    }
+
+    /// The printers that use a profile, deleted ones included.
+    pub async fn printers_using_snmp_profile(&self, id: i64) -> Result<Vec<Printer>, DbError> {
+        let sql = format!(
+            "SELECT {} FROM printers WHERE id IN (SELECT printer_id FROM printer_snmp_profiles WHERE snmp_profile_id = ?) ORDER BY name, id",
+            Self::PRINTER_COLUMNS
+        );
+        let rows = sqlx::query(&sql).bind(id).fetch_all(&self.pool).await?;
+        rows.iter().map(|r| self.row_to_printer(r)).collect()
     }
 
     // -----------------------------------------------------------------
@@ -1636,7 +1709,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn editing_users_keeps_a_manager_and_ends_sessions() {
+    async fn changing_users_keeps_a_manager_and_ends_sessions() {
         let path = std::env::temp_dir().join(format!("printer_monitor_test_{}.db", rand::random::<u64>()));
         let db = Db::connect(&format!("sqlite://{}", path.display()), String::new()).await.unwrap();
         let ann = db.create_user("ann", "hash", Role::Manager).await.unwrap();
@@ -1651,6 +1724,11 @@ mod tests {
         let (ann, rob) = (db.get_user_by_id(ann).await.unwrap().unwrap(), db.get_user_by_id(bob).await.unwrap().unwrap());
         assert_eq!((ann.role, ann.password_hash.as_str(), ann.session_version), (Role::Viewer, "new", 1));
         assert_eq!((rob.username.as_str(), rob.password_hash.as_str(), rob.session_version), ("rob", "hash", 0));
+
+        assert!(!db.delete_user(rob.id).await.unwrap(), "the only manager");
+        assert!(db.get_user_by_id(rob.id).await.unwrap().is_some(), "rolled back");
+        assert!(db.delete_user(ann.id).await.unwrap());
+        assert!(db.get_user_by_id(ann.id).await.unwrap().is_none());
         db.pool.close().await;
         let _ = std::fs::remove_file(path);
     }

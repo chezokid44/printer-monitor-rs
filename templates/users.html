@@ -4,7 +4,9 @@
 
 <h1>Users</h1>
 {% if saved %}<p><strong>Saved.</strong></p>{% endif %}
+{% if deleted %}<p><strong>Deleted.</strong></p>{% endif %}
 <p><a class="btn" href="/users/add">Add user</a></p>
+<div style="overflow-x:auto;">
 <table>
   <tr><th>Username</th><th>Role</th><th>Added</th><th></th></tr>
   {% for u in users %}
@@ -12,8 +14,14 @@
     <td>{{ u.username }}{% if u.is_self %} <span class="muted">(you)</span>{% endif %}</td>
     <td>{{ u.role }}</td>
     <td>{{ u.created }}</td>
-    <td><a href="/users/{{ u.id }}/edit" aria-label="Edit {{ u.username }}">Edit</a></td>
+    <td style="white-space:nowrap;">
+      <a href="/users/{{ u.id }}/edit" aria-label="Edit {{ u.username }}">Edit</a>
+      {% if !u.is_self %}<form method="post" action="/users/{{ u.id }}/delete" style="display:inline;" data-confirm="Delete the user {{ u.username }}? They're signed out at once. Printers they added stay." onsubmit="return confirm(this.dataset.confirm);">
+        <button type="submit" class="link" aria-label="Delete {{ u.username }}">Delete</button>
+      </form>{% endif %}
+    </td>
   </tr>
   {% endfor %}
 </table>
+</div>
 {% endblock %}
