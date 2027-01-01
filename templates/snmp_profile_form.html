@@ -13,6 +13,25 @@ Changes apply to every printer and site that uses this profile, from the next sc
 </ul>
 {% endif %}
 
+{% if !used_by.summary.is_empty() %}
+<details class="panel"{% if used_by.starts_open() %} open{% endif %}>
+  <summary>Used by {{ used_by.summary }}</summary>
+  {% if !used_by.printers.is_empty() %}
+  <table style="margin-top:0.75rem;">
+    <tr><th>Printer</th><th>IP address</th></tr>
+    {% for p in used_by.printers %}
+    <tr><td><a href="/printers/{{ p.id }}">{{ p.name }}</a>{% if p.deleted %} <span class="muted">(deleted, can be restored)</span>{% endif %}</td><td>{{ p.ip_address }}</td></tr>
+    {% endfor %}
+  </table>
+  {% endif %}
+  {% if !used_by.sites.is_empty() %}
+  <p>Sites: {% for s in used_by.sites %}{% if !loop.first %}, {% endif %}<a href="{{ s.url }}">{{ s.name }}</a>{% endfor %}</p>
+  {% endif %}
+</details>
+{% else if editing.is_some() %}
+<p class="muted">No printers or sites use this profile.</p>
+{% endif %}
+
 <form method="post" class="plain" style="max-width:520px;">
   <p>
     <label for="id_name">Name</label>

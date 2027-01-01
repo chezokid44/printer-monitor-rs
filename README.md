@@ -203,12 +203,13 @@ SNMPv1/v2c community string (including the default one) that way, so give the ro
 
 There's no public sign-up; accounts are
 created by an existing Manager from the **Users** page, or via `create-user` for the first one. Managers
-can also change a user's name, role or password there. A new password signs that user out everywhere. The
-only remaining manager can't be given another role.
+can also change a user's name, role or password there, or delete the account. A new password signs that user
+out everywhere. The only remaining manager can't be given another role, and nobody can delete their own account.
 
 Managers add and edit SNMP credential profiles on the **SNMP profiles** page. Saved secrets are never shown;
 leave one blank when editing to keep it. A change applies to every printer and site using the profile,
-from the next scan.
+from the next scan. Its edit page lists them. A profile can only be deleted when nothing uses it, including
+deleted printers that can still be restored.
 
 ## Scanning: schedule and "Scan now"
 

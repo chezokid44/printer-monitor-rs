@@ -4,23 +4,31 @@
 
 <h1>SNMP profiles</h1>
 {% if saved %}<p><strong>Saved.</strong> The next scan uses it.</p>{% endif %}
-<p class="muted">Credentials that can be chosen for a printer or a site. The default community is on the <a href="/settings">Settings</a> page.</p>
+{% if deleted %}<p><strong>Deleted.</strong></p>{% endif %}
+<p class="muted">Credentials that can be chosen for a printer or a site. The default community is on the <a href="/settings">Settings</a> page.
+A profile can only be deleted when nothing uses it.</p>
 <p><a class="btn" href="/snmp-profiles/add">Add SNMP profile</a></p>
 <div style="overflow-x:auto;">
 <table>
-  <tr><th>Name</th><th>Version</th><th>Username</th><th>Security</th><th>Last changed</th><th></th></tr>
+  <tr><th>Name</th><th>Version</th><th>Username</th><th>Security</th><th>Used by</th><th>Last changed</th><th></th></tr>
   {% for p in profiles %}
   <tr>
     <td>{{ p.name }}</td>
     <td>{{ p.version }}</td>
     <td>{{ p.username }}</td>
     <td>{{ p.security }}</td>
+    <td>{% if p.used_by.is_empty() %}<span class="muted">Not used</span>{% else %}<a href="/snmp-profiles/{{ p.id }}/edit">{{ p.used_by }}</a>{% endif %}</td>
     <td>{{ p.updated }}</td>
-    <td><a href="/snmp-profiles/{{ p.id }}/edit" aria-label="Edit {{ p.name }}">Edit</a></td>
+    <td style="white-space:nowrap;">
+      <a href="/snmp-profiles/{{ p.id }}/edit" aria-label="Edit {{ p.name }}">Edit</a>
+      {% if p.used_by.is_empty() %}<form method="post" action="/snmp-profiles/{{ p.id }}/delete" style="display:inline;" data-confirm="Delete the SNMP profile {{ p.name }}?" onsubmit="return confirm(this.dataset.confirm);">
+        <button type="submit" class="link" aria-label="Delete {{ p.name }}">Delete</button>
+      </form>{% endif %}
+    </td>
   </tr>
   {% endfor %}
   {% if profiles.is_empty() %}
-  <tr><td colspan="6" class="muted">No profiles yet.</td></tr>
+  <tr><td colspan="7" class="muted">No profiles yet.</td></tr>
   {% endif %}
 </table>
 </div>

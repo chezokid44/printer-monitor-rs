@@ -1,18 +1,19 @@
-//! The manager-only pages that list, add and edit user accounts and SNMP
+//! The manager-only pages that list, add, edit and delete user accounts and SNMP
 //! credential profiles.
 
 use askama::Template;
 use axum::extract::{Form, Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Redirect, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::Router;
 use axum_extra::extract::cookie::SignedCookieJar;
 use chrono::Utc;
 use serde::Deserialize;
 
 use crate::crypto;
-use crate::db::{DbError, UserUpdate};
+use crate::db::{Db, DbError, UserUpdate};
+use crate::folders::Link;
 use crate::models::{Role, SnmpCredentialProfile, SnmpVersionChoice, User};
 use crate::web::{fmt_ts, log_admin_action, require_manager, session_cookie, AppState};
 
@@ -21,9 +22,11 @@ pub fn routes() -> Router<AppState> {
         .route("/users", get(users_get))
         .route("/users/add", get(add_user_get).post(add_user_post))
         .route("/users/:id/edit", get(edit_user_get).post(edit_user_post))
+        .route("/users/:id/delete", post(delete_user_post))
         .route("/snmp-profiles", get(profiles_get))
         .route("/snmp-profiles/add", get(add_profile_get).post(add_profile_post))
         .route("/snmp-profiles/:id/edit", get(edit_profile_get).post(edit_profile_post))
+        .route("/snmp-profiles/:id/delete", post(delete_profile_post))
 }
 
 fn db_error(e: DbError) -> Response {
@@ -35,6 +38,9 @@ struct ListQuery {
     /// Set by the redirect after a form was saved.
     #[serde(default)]
     saved: String,
+    /// Likewise after something was deleted.
+    #[serde(default)]
+    deleted: String,
 }
 
 // -----------------------------------------------------------------------
@@ -57,6 +63,7 @@ struct UsersTemplate {
     can_edit_printers: bool,
     users: Vec<UserRow>,
     saved: bool,
+    deleted: bool,
 }
 
 async fn users_get(State(state): State<AppState>, jar: SignedCookieJar, Query(q): Query<ListQuery>) -> Response {
@@ -87,6 +94,7 @@ async fn users_get(State(state): State<AppState>, jar: SignedCookieJar, Query(q)
         can_manage: true,
         can_edit_printers: true,
         saved: !q.saved.is_empty(),
+        deleted: !q.deleted.is_empty(),
     }
     .into_response()
 }
@@ -254,6 +262,25 @@ async fn edit_user_post(
     user_form(user, Some(account.username), errors, body.username, role)
 }
 
+async fn delete_user_post(State(state): State<AppState>, jar: SignedCookieJar, Path(id): Path<i64>) -> Response {
+    let (user, account) = match manager_and_account(&state, &jar, id).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    if id == user.id {
+        return (StatusCode::BAD_REQUEST, "You can't delete your own account. Ask another manager to do it.").into_response();
+    }
+    match state.db.delete_user(id).await {
+        Ok(true) => {
+            log_admin_action(&state.db, None, format!("User '{}' deleted by {}", account.username, user.username)).await;
+            Redirect::to("/users?deleted=1").into_response()
+        }
+        // Only if the other managers went in the meantime.
+        Ok(false) => (StatusCode::CONFLICT, "This is the only manager account, so it can't be deleted.").into_response(),
+        Err(e) => db_error(e),
+    }
+}
+
 // -----------------------------------------------------------------------
 // SNMP credential profiles
 // -----------------------------------------------------------------------
@@ -271,6 +298,8 @@ struct ProfileRow {
     username: String,
     security: String,
     updated: String,
+    /// E.g. "2 printers and 1 site"; empty if unused.
+    used_by: String,
 }
 
 #[derive(Template)]
@@ -281,6 +310,7 @@ struct ProfilesTemplate {
     can_edit_printers: bool,
     profiles: Vec<ProfileRow>,
     saved: bool,
+    deleted: bool,
 }
 
 fn version_label(version: SnmpVersionChoice) -> &'static str {
@@ -291,8 +321,15 @@ fn version_label(version: SnmpVersionChoice) -> &'static str {
     }
 }
 
+fn usage_text(printers: i64, sites: i64) -> String {
+    let count = |n: i64, what: &str| (n > 0).then(|| format!("{n} {what}{}", if n == 1 { "" } else { "s" }));
+    [count(printers, "printer"), count(sites, "site")].into_iter().flatten().collect::<Vec<_>>().join(" and ")
+}
+
+/// Without the part in brackets, to keep the table narrow.
 fn label(options: Vec<SelectOption>) -> String {
-    options.into_iter().find(|o| o.selected).map(|o| o.label).unwrap_or_else(|| "Unknown".to_string())
+    let selected = options.into_iter().find(|o| o.selected);
+    selected.map(|o| o.label.split(" (").next().unwrap_or_default().to_string()).unwrap_or_else(|| "Unknown".to_string())
 }
 
 async fn profiles_get(State(state): State<AppState>, jar: SignedCookieJar, Query(q): Query<ListQuery>) -> Response {
@@ -304,6 +341,10 @@ async fn profiles_get(State(state): State<AppState>, jar: SignedCookieJar, Query
         Ok(v) => v,
         Err(e) => return db_error(e),
     };
+    let usage = match state.db.snmp_profile_usage().await {
+        Ok(v) => v,
+        Err(e) => return db_error(e),
+    };
     ProfilesTemplate {
         current_username: Some(user.username),
         can_manage: true,
@@ -312,6 +353,7 @@ async fn profiles_get(State(state): State<AppState>, jar: SignedCookieJar, Query
             .into_iter()
             .map(|p| {
                 let v3 = p.version == SnmpVersionChoice::V3;
+                let (printers, sites) = usage.get(&p.id).copied().unwrap_or_default();
                 ProfileRow {
                     id: p.id,
                     name: p.name,
@@ -326,12 +368,56 @@ async fn profiles_get(State(state): State<AppState>, jar: SignedCookieJar, Query
                     },
                     username: if v3 { p.username } else { String::new() },
                     updated: fmt_ts(&p.updated_at),
+                    used_by: usage_text(printers, sites),
                 }
             })
             .collect(),
         saved: !q.saved.is_empty(),
+        deleted: !q.deleted.is_empty(),
     }
     .into_response()
+}
+
+struct UsingPrinter {
+    id: i64,
+    name: String,
+    ip_address: String,
+    deleted: bool,
+}
+
+/// What uses the profile being edited. Empty when adding one.
+#[derive(Default)]
+struct ProfileUse {
+    /// As in the list.
+    summary: String,
+    printers: Vec<UsingPrinter>,
+    sites: Vec<Link>,
+}
+
+impl ProfileUse {
+    /// A long list starts closed, to keep the form in sight.
+    fn starts_open(&self) -> bool {
+        self.printers.len() + self.sites.len() <= 10
+    }
+}
+
+async fn profile_use(db: &Db, id: i64) -> Result<ProfileUse, DbError> {
+    let printers = db.printers_using_snmp_profile(id).await?;
+    let sites: Vec<Link> = db
+        .list_sites()
+        .await?
+        .into_iter()
+        .filter(|s| s.snmp_profile_id == Some(id))
+        .map(|s| Link { url: format!("/sites/{}", s.id), name: s.name })
+        .collect();
+    Ok(ProfileUse {
+        summary: usage_text(printers.len() as i64, sites.len() as i64),
+        printers: printers
+            .into_iter()
+            .map(|p| UsingPrinter { id: p.id, deleted: p.is_deleted(), name: p.name, ip_address: p.ip_address })
+            .collect(),
+        sites,
+    })
 }
 
 #[derive(Template)]
@@ -357,6 +443,7 @@ struct ProfileFormTemplate {
     has_community: bool,
     has_auth_password: bool,
     has_priv_password: bool,
+    used_by: ProfileUse,
 }
 
 #[derive(Deserialize, Default)]
@@ -406,7 +493,13 @@ fn priv_protocol_options(selected: &str) -> Vec<SelectOption> {
 }
 
 /// Shows `body` in the form. `saved` is the profile being edited, if any.
-fn profile_form(user: User, saved: Option<&SnmpCredentialProfile>, errors: Vec<String>, body: ProfileFormBody) -> Response {
+fn profile_form(
+    user: User,
+    saved: Option<&SnmpCredentialProfile>,
+    used_by: ProfileUse,
+    errors: Vec<String>,
+    body: ProfileFormBody,
+) -> Response {
     ProfileFormTemplate {
         current_username: Some(user.username),
         can_manage: true,
@@ -426,6 +519,7 @@ fn profile_form(user: User, saved: Option<&SnmpCredentialProfile>, errors: Vec<S
         has_community: saved.is_some_and(|p| !p.community.is_empty()),
         has_auth_password: saved.is_some_and(|p| !p.auth_password.is_empty()),
         has_priv_password: saved.is_some_and(|p| !p.priv_password.is_empty()),
+        used_by,
     }
     .into_response()
 }
@@ -482,7 +576,7 @@ async fn add_profile_get(State(state): State<AppState>, jar: SignedCookieJar) ->
                 priv_protocol: "none".to_string(),
                 ..Default::default()
             };
-            profile_form(user, None, Vec::new(), body)
+            profile_form(user, None, ProfileUse::default(), Vec::new(), body)
         }
         Err(r) => r,
     }
@@ -503,7 +597,7 @@ async fn add_profile_post(State(state): State<AppState>, jar: SignedCookieJar, F
         },
         Err(errors) => errors,
     };
-    profile_form(user, None, errors, body)
+    profile_form(user, None, ProfileUse::default(), errors, body)
 }
 
 async fn manager_and_profile(state: &AppState, jar: &SignedCookieJar, id: i64) -> Result<(User, SnmpCredentialProfile), Response> {
@@ -530,7 +624,10 @@ async fn edit_profile_get(State(state): State<AppState>, jar: SignedCookieJar, P
         context_engine_id: saved.context_engine_id.clone(),
         ..Default::default()
     };
-    profile_form(user, Some(&saved), Vec::new(), body)
+    match profile_use(&state.db, id).await {
+        Ok(used_by) => profile_form(user, Some(&saved), used_by, Vec::new(), body),
+        Err(e) => db_error(e),
+    }
 }
 
 async fn edit_profile_post(
@@ -553,7 +650,26 @@ async fn edit_profile_post(
         },
         Err(errors) => errors,
     };
-    profile_form(user, Some(&saved), errors, body)
+    match profile_use(&state.db, id).await {
+        Ok(used_by) => profile_form(user, Some(&saved), used_by, errors, body),
+        Err(e) => db_error(e),
+    }
+}
+
+async fn delete_profile_post(State(state): State<AppState>, jar: SignedCookieJar, Path(id): Path<i64>) -> Response {
+    let (user, profile) = match manager_and_profile(&state, &jar, id).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    match state.db.delete_snmp_profile(id).await {
+        Ok(true) => {
+            log_admin_action(&state.db, None, format!("SNMP profile '{}' deleted by {}", profile.name, user.username)).await;
+            Redirect::to("/snmp-profiles?deleted=1").into_response()
+        }
+        // The list has no Delete link then, but it may have been out of date.
+        Ok(false) => (StatusCode::CONFLICT, "This SNMP profile is in use, so it can't be deleted.").into_response(),
+        Err(e) => db_error(e),
+    }
 }
 
 #[cfg(test)]
@@ -583,6 +699,13 @@ mod tests {
         let changed = ProfileFormBody { auth_password: "new-secret".into(), ..blank };
         let changed = profile_from_form(&changed, Some(&saved)).unwrap();
         assert_eq!((changed.auth_password.as_str(), changed.priv_password.as_str()), ("new-secret", "priv-secret"));
+    }
+
+    #[test]
+    fn usage_reads_naturally() {
+        assert_eq!(usage_text(0, 0), "");
+        assert_eq!(usage_text(1, 0), "1 printer");
+        assert_eq!(usage_text(2, 1), "2 printers and 1 site");
     }
 
     #[test]
